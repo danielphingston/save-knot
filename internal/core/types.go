@@ -6,8 +6,10 @@ import (
 )
 
 var (
-	ErrGameNotFound   = errors.New("game not found")
-	ErrSyncInProgress = errors.New("a sync is already in progress")
+	ErrGameNotFound        = errors.New("game not found")
+	ErrSnapshotNotFound    = errors.New("backup not found")
+	ErrSyncInProgress      = errors.New("a sync is already in progress")
+	ErrReconcileInProgress = errors.New("R2 history is already being refreshed")
 )
 
 type Game struct {

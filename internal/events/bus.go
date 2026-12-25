@@ -30,6 +30,7 @@ var transientTypes = []string{
 	"storage.reconcile.started",
 	"sync.progress",
 	"sync.started",
+	"sync.unchanged",
 }
 
 func New() *Bus {

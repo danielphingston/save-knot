@@ -276,7 +276,7 @@ func (s *Service) addPath(ctx context.Context, path core.GamePath, exclusions []
 			return err
 		}
 		snapshot.Files = append(snapshot.Files, core.SnapshotFile{
-			SourceKey: sourceKey(path), Path: filepath.ToSlash(file.relative), RootFile: file.rootFile,
+			SourceKey: SourceKey(path), Path: filepath.ToSlash(file.relative), RootFile: file.rootFile,
 			Hash: stored.hash, Size: stored.originalSize, Mode: uint32(file.mode.Perm()), Modified: file.modified.UTC(),
 		})
 		snapshot.OriginalSize += stored.originalSize
@@ -395,6 +395,9 @@ func (s *Service) storeFile(path string) (result blob, err error) {
 	if err != nil {
 		return blob{}, err
 	}
+	if existing, found, err := existingBlob(blobRoot, path, before); err != nil || found {
+		return existing, err
+	}
 	if err := os.MkdirAll(filepath.Join(blobRoot, ".staging"), 0o700); err != nil {
 		return blob{}, fmt.Errorf("create blob staging directory: %w", err)
 	}
@@ -420,7 +423,9 @@ func (s *Service) storeFile(path string) (result blob, err error) {
 		return blob{}, fmt.Errorf("create zstd encoder: %w", errors.Join(err, input.Close(), temporary.Close()))
 	}
 	written, copyErr := copyWithHash(encoder, digest, input)
-	closeErr := errors.Join(input.Close(), encoder.Close(), temporary.Close())
+	// Flush the data before the rename publishes it. Otherwise a power cut can
+	// leave an empty blob under a name that later backups would trust.
+	closeErr := errors.Join(input.Close(), encoder.Close(), temporary.Sync(), temporary.Close())
 	if err := errors.Join(copyErr, closeErr); err != nil {
 		return blob{}, fmt.Errorf("compress save file: %w", err)
 	}
@@ -437,9 +442,9 @@ func (s *Service) storeFile(path string) (result blob, err error) {
 		return blob{}, fmt.Errorf("create blob directory: %w", err)
 	}
 	destination := filepath.Join(directory, hashValue+".zst")
-	if info, err := os.Stat(destination); err == nil {
+	if info, err := os.Stat(destination); err == nil && info.Size() > 0 {
 		return blob{hash: hashValue, path: destination, originalSize: written, storedSize: info.Size()}, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return blob{}, fmt.Errorf("check existing blob: %w", err)
 	}
 	if err := os.Rename(temporaryPath, destination); err != nil {
@@ -453,11 +458,46 @@ func (s *Service) storeFile(path string) (result blob, err error) {
 	return blob{hash: hashValue, path: destination, originalSize: written, storedSize: info.Size()}, nil
 }
 
+// existingBlob finds the stored copy of an unchanged save by hashing it first.
+// Watched games are rechecked every few minutes, and most of those checks find
+// nothing new, so they should not compress and write every save to disk again.
+func existingBlob(blobRoot, path string, before fs.FileInfo) (blob, bool, error) {
+	//nolint:gosec // Reading the user-configured save path is this operation's explicit purpose.
+	input, err := os.Open(path)
+	if err != nil {
+		return blob{}, false, err
+	}
+	digest := sha256.New()
+	written, copyErr := io.Copy(digest, input)
+	if err := errors.Join(copyErr, input.Close()); err != nil {
+		return blob{}, false, fmt.Errorf("hash save file: %w", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		return blob{}, false, err
+	}
+	if before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) || written != after.Size() {
+		return blob{}, false, errFileChanged
+	}
+	hashValue := hex.EncodeToString(digest.Sum(nil))
+	stored := filepath.Join(blobRoot, hashValue[:2], hashValue+".zst")
+	info, err := os.Stat(stored)
+	if errors.Is(err, os.ErrNotExist) || err == nil && info.Size() == 0 {
+		return blob{}, false, nil
+	}
+	if err != nil {
+		return blob{}, false, fmt.Errorf("check existing blob: %w", err)
+	}
+	return blob{hash: hashValue, path: stored, originalSize: written, storedSize: info.Size()}, true, nil
+}
+
 func copyWithHash(destination io.Writer, digest hash.Hash, source io.Reader) (int64, error) {
 	return io.Copy(io.MultiWriter(destination, digest), source)
 }
 
-func sourceKey(path core.GamePath) string {
+// SourceKey identifies a save location inside snapshots without exposing its
+// absolute path, so a snapshot can be restored on another device.
+func SourceKey(path core.GamePath) string {
 	digest := sha256.Sum256([]byte(path.Source + "\x00" + path.Template))
 	return hex.EncodeToString(digest[:12])
 }
@@ -531,7 +571,7 @@ func (s *Service) stageRestoreFiles(ctx context.Context, gameID string, target c
 	sources := make(map[string]core.GamePath)
 	for _, path := range paths {
 		if path.Enabled {
-			sources[sourceKey(path)] = path
+			sources[SourceKey(path)] = path
 		}
 	}
 	defer func() {

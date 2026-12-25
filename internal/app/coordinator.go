@@ -102,6 +102,8 @@ type Coordinator struct {
 	background          sync.WaitGroup
 	syncNowActive       atomic.Bool
 	reconcileMu         sync.Mutex
+	remoteReconcileMu   sync.Mutex
+	remoteBackoff       backoff
 	activeSyncSnapshots map[string]struct{}
 	diagnosticsMu       sync.RWMutex
 	diagnostics         core.Diagnostics
@@ -278,7 +280,7 @@ func (c *Coordinator) run(ctx context.Context) {
 			automation := c.settings.Config().Automation
 			if automation.PeriodicSyncEnabled && now.Sub(lastSync) >= time.Duration(automation.SyncIntervalMinutes)*time.Minute {
 				lastSync = now
-				if _, err := c.SyncNow(ctx); err != nil && !errors.Is(err, settings.ErrR2NotConfigured) && !errors.Is(err, core.ErrSyncInProgress) {
+				if _, err := c.periodicSync(ctx); err != nil && !errors.Is(err, settings.ErrR2NotConfigured) && !errors.Is(err, core.ErrSyncInProgress) {
 					slog.Warn("periodic sync of watched games", "error", err)
 				}
 			}
@@ -798,6 +800,7 @@ func (c *Coordinator) Restore(ctx context.Context, gameID, snapshotID string) (c
 	c.events.PublishContext(ctx, core.Event{Type: "restore.started", GameID: gameID})
 	preRestore, err := c.snapshots.Restore(ctx, game, snapshotID)
 	if err != nil {
+		c.events.PublishContext(ctx, core.Event{Type: "restore.failed", GameID: gameID, Message: err.Error()})
 		return core.Snapshot{}, err
 	}
 	c.events.PublishContext(ctx, core.Event{Type: "restore.completed", GameID: gameID, Data: map[string]any{"snapshotId": snapshotID}})
@@ -805,6 +808,10 @@ func (c *Coordinator) Restore(ctx context.Context, gameID, snapshotID string) (c
 }
 
 func (c *Coordinator) ReconcileRemote(ctx context.Context) (remote.ReconcileResult, error) {
+	if !c.remoteReconcileMu.TryLock() {
+		return remote.ReconcileResult{}, core.ErrReconcileInProgress
+	}
+	defer c.remoteReconcileMu.Unlock()
 	r2, err := c.settings.R2(ctx)
 	if err != nil {
 		c.settings.RecordR2Failure(err)
@@ -812,17 +819,36 @@ func (c *Coordinator) ReconcileRemote(ctx context.Context) (remote.ReconcileResu
 	}
 	c.events.PublishContext(ctx, core.Event{Type: "storage.reconcile.started"})
 	result, err := c.reconciler.Reconcile(ctx, r2)
+	var invalid *remote.InvalidObjectsError
+	if errors.As(err, &invalid) {
+		for _, problem := range invalid.Problems {
+			slog.Warn("skip unreadable remote snapshot", "error", problem)
+		}
+		err = nil
+	}
 	if err != nil {
 		c.settings.RecordR2Failure(err)
 		return result, err
 	}
 	c.settings.RecordR2Success()
-	c.events.PublishContext(ctx, core.Event{Type: "storage.reconcile.completed", Data: map[string]any{"objects": result.Objects, "snapshots": result.Snapshots, "skipped": result.Skipped, "games": result.Games}})
-	slog.Info("R2 snapshot reconciliation completed", "objects", result.Objects, "snapshots", result.Snapshots, "skipped", result.Skipped, "games", result.Games)
+	c.events.PublishContext(ctx, core.Event{Type: "storage.reconcile.completed", Data: map[string]any{"objects": result.Objects, "snapshots": result.Snapshots, "skipped": result.Skipped, "games": result.Games, "invalid": result.Invalid}})
+	slog.Info("R2 snapshot reconciliation completed", "objects", result.Objects, "snapshots", result.Snapshots, "skipped", result.Skipped, "games", result.Games, "invalid", result.Invalid)
 	return result, nil
 }
 
+// SyncNow checks watched games and uploads pending snapshots right away, even
+// while automatic uploads are backing off after a failure.
 func (c *Coordinator) SyncNow(ctx context.Context) (core.SyncResult, error) {
+	return c.syncAll(ctx, true)
+}
+
+// periodicSync keeps making local checkpoints on every run, but leaves R2 alone
+// while the last upload attempts failed for a reason that would fail again.
+func (c *Coordinator) periodicSync(ctx context.Context) (core.SyncResult, error) {
+	return c.syncAll(ctx, !c.remoteBackoff.active(time.Now(), c.settings.Config().R2.LastVerifiedAt))
+}
+
+func (c *Coordinator) syncAll(ctx context.Context, upload bool) (core.SyncResult, error) {
 	if !c.syncNowActive.CompareAndSwap(false, true) {
 		return core.SyncResult{}, core.ErrSyncInProgress
 	}
@@ -839,13 +865,27 @@ func (c *Coordinator) SyncNow(ctx context.Context) (core.SyncResult, error) {
 	result, backupErr := checkpointWatchedGames(ctx, games, c.Backup, func(completed, total int) {
 		c.publishSyncProgress(ctx, "checking", completed, total)
 	})
-	uploaded, uploadErr := c.syncWatchedPending(ctx)
-	result.Eligible = uploaded.Eligible
-	result.Synced = uploaded.Synced
-	result.Failed = uploaded.Failed
+	var uploadErr error
+	if upload {
+		var uploaded core.SyncResult
+		uploaded, uploadErr = c.syncWatchedPending(ctx)
+		result.Eligible = uploaded.Eligible
+		result.Synced = uploaded.Synced
+		result.Failed = uploaded.Failed
+	}
 	syncErr := errors.Join(backupErr, uploadErr)
-	if syncErr == nil {
-		c.settings.RecordR2Sync()
+	if syncErr == nil && upload {
+		if result.Synced > 0 {
+			c.settings.RecordR2Sync()
+		} else {
+			c.settings.RecordR2UpToDate()
+		}
+	}
+	// Periodic runs mostly find nothing to do. Recording each of them would
+	// bury real backups in the activity history.
+	if syncErr == nil && result.CreatedSnapshots == 0 && result.Synced == 0 {
+		c.events.PublishContext(ctx, core.Event{Type: "sync.unchanged", Data: map[string]any{"result": result}})
+		return result, nil
 	}
 	completed := core.Event{Type: "sync.completed", Data: map[string]any{"result": result}}
 	if syncErr != nil {
@@ -946,10 +986,24 @@ func (c *Coordinator) syncPending(ctx context.Context, load func(context.Context
 			uploadErr = errors.Join(uploadErr, err)
 		}
 	}
-	if uploadErr != nil {
-		c.settings.RecordR2Failure(uploadErr)
-	}
+	c.recordUploadOutcome(uploadErr, len(pending))
 	return result, uploadErr
+}
+
+// recordUploadOutcome feeds the connection health and the retry delay that
+// automatic uploads respect.
+func (c *Coordinator) recordUploadOutcome(err error, attempted int) {
+	if attempted == 0 {
+		return
+	}
+	if err != nil {
+		c.settings.RecordR2Failure(err)
+	}
+	if errors.Is(err, remote.ErrUnavailable) {
+		c.remoteBackoff.failed(time.Now())
+		return
+	}
+	c.remoteBackoff.succeeded()
 }
 
 func syncSnapshotBatch(snapshots []core.Snapshot, upload func(core.Snapshot) error, publish func(core.Event), progress func(completed, total int)) (core.SyncResult, map[string]struct{}, error) {
@@ -966,6 +1020,10 @@ func syncSnapshotBatch(snapshots []core.Snapshot, upload func(core.Snapshot) err
 			publish(core.Event{Type: "upload.failed", GameID: snapshot.GameID, Message: err.Error()})
 			if progress != nil {
 				progress(result.Synced+result.Failed, len(snapshots))
+			}
+			if errors.Is(err, remote.ErrUnavailable) {
+				// The remaining snapshots stay pending for a later attempt.
+				break
 			}
 			continue
 		}
@@ -1008,20 +1066,16 @@ func (c *Coordinator) SyncGame(ctx context.Context, gameID string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.uploadAll(ctx, r2, pending); err != nil {
-		c.backupMu.Lock()
-		for _, target := range pending {
-			delete(c.activeSyncSnapshots, target.ID)
-		}
-		c.backupMu.Unlock()
-		c.settings.RecordR2Failure(err)
-		return err
-	}
+	err = c.uploadAll(ctx, r2, pending)
 	c.backupMu.Lock()
 	for _, target := range pending {
 		delete(c.activeSyncSnapshots, target.ID)
 	}
 	c.backupMu.Unlock()
+	c.recordUploadOutcome(err, len(pending))
+	if err != nil {
+		return err
+	}
 	return c.applyRetention(ctx, gameID)
 }
 
@@ -1033,6 +1087,10 @@ func (c *Coordinator) automaticSyncGame(ctx context.Context, gameID string) erro
 		return err
 	}
 	if game.Hidden || !game.SyncEnabled {
+		return nil
+	}
+	if c.remoteBackoff.active(time.Now(), c.settings.Config().R2.LastVerifiedAt) {
+		// The snapshot stays pending; the periodic sync picks it up.
 		return nil
 	}
 	r2, err := c.settings.R2(ctx)
@@ -1060,8 +1118,8 @@ func (c *Coordinator) automaticSyncGame(ctx context.Context, gameID string) erro
 		delete(c.activeSyncSnapshots, target.ID)
 	}
 	c.backupMu.Unlock()
+	c.recordUploadOutcome(err, len(pending))
 	if err != nil {
-		c.settings.RecordR2Failure(err)
 		return err
 	}
 	return c.applyRetention(ctx, gameID)

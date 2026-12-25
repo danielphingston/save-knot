@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -39,6 +40,34 @@ type objectReader interface {
 
 type Syncer struct {
 	repository syncRepository
+	metadataMu sync.Mutex
+	metadata   map[string][sha256.Size]byte
+}
+
+// uploadMetadata sends a game's portable metadata only when it differs from
+// what this process last sent. A batch of snapshots would otherwise pay for an
+// identical write per snapshot.
+func (s *Syncer) uploadMetadata(ctx context.Context, writer objectWriter, snapshot core.Snapshot) error {
+	data, err := json.Marshal(snapshot.Metadata)
+	if err != nil {
+		return fmt.Errorf("encode portable game metadata: %w", err)
+	}
+	identity := writer.Identity() + "\x00" + snapshot.GameID
+	digest := sha256.Sum256(data)
+	s.metadataMu.Lock()
+	previous, known := s.metadata[identity]
+	s.metadataMu.Unlock()
+	if known && previous == digest {
+		return nil
+	}
+	key := path.Join("games", snapshot.GameID, "metadata.json")
+	if err := writer.Put(ctx, key, "application/json", "", bytes.NewReader(data), int64(len(data))); err != nil {
+		return err
+	}
+	s.metadataMu.Lock()
+	s.metadata[identity] = digest
+	s.metadataMu.Unlock()
+	return nil
 }
 
 func (s *Syncer) EnsureLocal(ctx context.Context, reader objectReader, snapshot core.Snapshot, blobRoot string) error {
@@ -191,7 +220,7 @@ func removeFile(filePath string) error {
 }
 
 func NewSyncer(repository syncRepository) *Syncer {
-	return &Syncer{repository: repository}
+	return &Syncer{repository: repository, metadata: make(map[string][sha256.Size]byte)}
 }
 
 func (s *Syncer) Upload(ctx context.Context, writer objectWriter, snapshot core.Snapshot) error {
@@ -213,12 +242,7 @@ func (s *Syncer) Upload(ctx context.Context, writer objectWriter, snapshot core.
 			}
 		}
 	}
-	metadata, err := json.Marshal(snapshot.Metadata)
-	if err != nil {
-		return fmt.Errorf("encode portable game metadata: %w", err)
-	}
-	metadataKey := path.Join("games", snapshot.GameID, "metadata.json")
-	if err := writer.Put(ctx, metadataKey, "application/json", "", bytes.NewReader(metadata), int64(len(metadata))); err != nil {
+	if err := s.uploadMetadata(ctx, writer, snapshot); err != nil {
 		return err
 	}
 	manifest := snapshot

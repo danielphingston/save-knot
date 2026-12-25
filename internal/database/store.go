@@ -1012,6 +1012,29 @@ func (s *Store) Snapshot(ctx context.Context, id string) (core.Snapshot, error) 
 	return snapshot, nil
 }
 
+// SnapshotWithPrevious loads one snapshot of a game and the one before it, so a
+// single backup can be compared without decoding the game's whole history. The
+// second result is nil for the oldest snapshot.
+func (s *Store) SnapshotWithPrevious(ctx context.Context, gameID, id string) (core.Snapshot, *core.Snapshot, error) {
+	current, err := snapshotFromRow(s.db.QueryRowContext(ctx, `SELECT manifest FROM snapshots WHERE id = ? AND game_id = ?`, id, gameID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.Snapshot{}, nil, fmt.Errorf("%w: %q", core.ErrSnapshotNotFound, id)
+	}
+	if err != nil {
+		return core.Snapshot{}, nil, fmt.Errorf("load snapshot %q: %w", id, err)
+	}
+	previous, err := snapshotFromRow(s.db.QueryRowContext(ctx, `SELECT p.manifest FROM snapshots p JOIN snapshots c ON c.id = ?
+		WHERE p.game_id = c.game_id AND (p.created_at < c.created_at OR (p.created_at = c.created_at AND p.id < c.id))
+		ORDER BY p.created_at DESC, p.id DESC LIMIT 1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return current, nil, nil
+	}
+	if err != nil {
+		return core.Snapshot{}, nil, fmt.Errorf("load snapshot before %q: %w", id, err)
+	}
+	return current, &previous, nil
+}
+
 func (s *Store) HasSnapshot(ctx context.Context, id string) (bool, error) {
 	var present int
 	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM snapshots WHERE id = ?`, id).Scan(&present)

@@ -32,6 +32,21 @@ type ReconcileResult struct {
 	Snapshots int `json:"snapshots"`
 	Skipped   int `json:"skipped"`
 	Games     int `json:"games"`
+	Invalid   int `json:"invalid"`
+}
+
+// InvalidObjectsError lists remote objects that were skipped because they are
+// not usable snapshot manifests. Every valid snapshot was still imported.
+type InvalidObjectsError struct {
+	Problems []error
+}
+
+func (e *InvalidObjectsError) Error() string {
+	return fmt.Sprintf("skipped %d unreadable remote snapshots: %v", len(e.Problems), errors.Join(e.Problems...))
+}
+
+func (e *InvalidObjectsError) Unwrap() []error {
+	return e.Problems
 }
 
 type Reconciler struct {
@@ -42,6 +57,9 @@ func NewReconciler(repository reconciliationRepository) *Reconciler {
 	return &Reconciler{repository: repository}
 }
 
+// Reconcile imports every remote snapshot this device does not know yet. One
+// damaged or foreign object must not hide the rest of the history, so unusable
+// objects are skipped and returned as an InvalidObjectsError.
 func (r *Reconciler) Reconcile(ctx context.Context, catalog remoteCatalog) (ReconcileResult, error) {
 	objects, err := catalog.List(ctx, "games/")
 	if err != nil {
@@ -49,13 +67,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, catalog remoteCatalog) (Reco
 	}
 	result := ReconcileResult{Objects: len(objects)}
 	games := make(map[string]struct{})
+	var problems []error
 	for _, object := range objects {
 		if !strings.Contains(object.Key, "/snapshots/") || path.Ext(object.Key) != ".json" {
 			continue
 		}
 		gameID, snapshotID, ok := snapshotObjectIdentity(object.Key)
 		if !ok {
-			return result, fmt.Errorf("remote snapshot object %q has an invalid key", object.Key)
+			problems = append(problems, fmt.Errorf("remote snapshot object %q has an invalid key", object.Key))
+			continue
 		}
 		exists, err := r.repository.HasSnapshot(ctx, snapshotID)
 		if err != nil {
@@ -66,30 +86,52 @@ func (r *Reconciler) Reconcile(ctx context.Context, catalog remoteCatalog) (Reco
 			result.Skipped++
 			continue
 		}
-		snapshot, err := readRemoteSnapshot(ctx, catalog, object)
+		snapshot, err := readIdentifiedSnapshot(ctx, catalog, object, gameID, snapshotID)
+		if errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
+			return result, errors.Join(err, ctx.Err())
+		}
 		if err != nil {
-			return result, err
+			problems = append(problems, err)
+			continue
 		}
-		if snapshot.GameID != gameID || snapshot.ID != snapshotID {
-			return result, fmt.Errorf("remote snapshot %q identity does not match its object key", object.Key)
-		}
-		now := time.Now().UTC()
-		game := core.Game{
-			ID: snapshot.GameID, CatalogID: snapshot.GameID, CatalogName: snapshot.GameName,
-			DisplayName: firstMetadataName(snapshot), Image: snapshot.Metadata.Image, Notes: snapshot.Metadata.Notes,
-			Store: "remote", Enabled: false, LastSeen: &now,
-		}
-		if err := r.repository.EnsureRemoteGame(ctx, game); err != nil {
-			return result, fmt.Errorf("register remote game %q: %w", snapshot.GameID, err)
-		}
-		if err := r.repository.ImportSnapshot(ctx, snapshot); err != nil {
+		if err := r.importSnapshot(ctx, snapshot); err != nil {
 			return result, err
 		}
 		games[snapshot.GameID] = struct{}{}
 		result.Snapshots++
 	}
 	result.Games = len(games)
+	result.Invalid = len(problems)
+	if len(problems) > 0 {
+		return result, &InvalidObjectsError{Problems: problems}
+	}
 	return result, nil
+}
+
+// readIdentifiedSnapshot rejects a manifest that claims to be another snapshot
+// than the one its object key names.
+func readIdentifiedSnapshot(ctx context.Context, catalog remoteCatalog, object Object, gameID, snapshotID string) (core.Snapshot, error) {
+	snapshot, err := readRemoteSnapshot(ctx, catalog, object)
+	if err != nil {
+		return core.Snapshot{}, err
+	}
+	if snapshot.GameID != gameID || snapshot.ID != snapshotID {
+		return core.Snapshot{}, fmt.Errorf("remote snapshot %q identity does not match its object key", object.Key)
+	}
+	return snapshot, nil
+}
+
+func (r *Reconciler) importSnapshot(ctx context.Context, snapshot core.Snapshot) error {
+	now := time.Now().UTC()
+	game := core.Game{
+		ID: snapshot.GameID, CatalogID: snapshot.GameID, CatalogName: snapshot.GameName,
+		DisplayName: firstMetadataName(snapshot), Image: snapshot.Metadata.Image, Notes: snapshot.Metadata.Notes,
+		Store: "remote", Enabled: false, LastSeen: &now,
+	}
+	if err := r.repository.EnsureRemoteGame(ctx, game); err != nil {
+		return fmt.Errorf("register remote game %q: %w", snapshot.GameID, err)
+	}
+	return r.repository.ImportSnapshot(ctx, snapshot)
 }
 
 func snapshotObjectIdentity(key string) (string, string, bool) {
