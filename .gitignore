@@ -7,3 +7,5 @@
 *.db
 *.db-shm
 *.db-wal
+/internal/api/web/dist/*
+!/internal/api/web/dist/README.md

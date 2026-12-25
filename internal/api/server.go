@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/saveknot/saveknot/internal/artwork"
 	"github.com/saveknot/saveknot/internal/config"
 	"github.com/saveknot/saveknot/internal/core"
 	"github.com/saveknot/saveknot/internal/events"
@@ -34,9 +34,6 @@ const (
 	maxJSONBody = 1 << 20
 	maxImage    = 5 << 20
 )
-
-//go:embed web/index.html web/styles.css web/app.js web/helpers.mjs web/ui-behavior.mjs
-var webFiles embed.FS
 
 type gameReader interface {
 	ListGames(context.Context) ([]core.Game, error)
@@ -89,7 +86,18 @@ type discoveryCoordinator interface {
 	RemapGame(context.Context, string, string) error
 }
 
+// snapshotReader serves the zoomable UI, which opens one backup at a time.
+type snapshotReader interface {
+	SnapshotWithPrevious(context.Context, string, string) (core.Snapshot, *core.Snapshot, error)
+}
+
+type coverSource interface {
+	Cover(context.Context, string) (string, error)
+}
+
 type Server struct {
+	operations operations
+	covers     coverSource
 	reader     gameReader
 	sources    sourceReader
 	writer     gameWriter
@@ -121,7 +129,7 @@ func New(
 	}
 	server := &Server{
 		reader: reader, sources: sources, writer: writer, pathWriter: pathWriter, backups: backup, sync: sync, discovery: discovery, settings: settings,
-		events: eventBus, artworkDir: artworkDir,
+		events: eventBus, artworkDir: artworkDir, covers: artwork.New(filepath.Join(artworkDir, "remote")),
 	}
 	mux := http.NewServeMux()
 	server.routes(mux)
@@ -145,7 +153,8 @@ func (s *Server) Start() <-chan error {
 }
 
 func (s *Server) Close(ctx context.Context) error {
-	return s.http.Shutdown(ctx)
+	err := s.http.Shutdown(ctx)
+	return errors.Join(err, s.operations.close())
 }
 
 func (s *Server) routes(mux *http.ServeMux) {
@@ -165,7 +174,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/games/{id}/policy", s.updatePolicy)
 	mux.HandleFunc("POST /api/games/{id}/image", s.uploadImage)
 	mux.HandleFunc("DELETE /api/games/{id}/image", s.resetImage)
+	mux.HandleFunc("GET /api/games/{id}/cover", s.cover)
 	mux.HandleFunc("GET /api/games/{id}/snapshots", s.listSnapshots)
+	mux.HandleFunc("GET /api/games/{id}/snapshots/{snapshot}", s.snapshotDetail)
 	mux.HandleFunc("POST /api/games/{id}/backup", s.backup)
 	mux.HandleFunc("POST /api/games/{id}/sync", s.syncGame)
 	mux.HandleFunc("POST /api/games/{id}/restore/{snapshot}", s.restore)
@@ -185,11 +196,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/events", s.eventStream)
 	mux.HandleFunc("GET /api/activity", s.activity)
 	mux.Handle("GET /artwork/", http.StripPrefix("/artwork/", http.FileServer(http.Dir(s.artworkDir))))
-	assets, err := fs.Sub(webFiles, "web")
-	if err != nil {
-		panic(err)
-	}
-	mux.Handle("GET /", spaHandler(assets))
+	mux.Handle("GET /", uiHandler(webFiles))
 }
 
 func (s *Server) status(writer http.ResponseWriter, request *http.Request) {
@@ -577,6 +584,10 @@ func (s *Server) listSnapshots(writer http.ResponseWriter, request *http.Request
 		writeError(writer, http.StatusInternalServerError, err)
 		return
 	}
+	if request.URL.Query().Get("view") == "summary" {
+		writeJSON(writer, http.StatusOK, summarizeSnapshots(snapshots))
+		return
+	}
 	if snapshots == nil {
 		snapshots = []core.Snapshot{}
 	}
@@ -584,7 +595,12 @@ func (s *Server) listSnapshots(writer http.ResponseWriter, request *http.Request
 }
 
 func (s *Server) backup(writer http.ResponseWriter, request *http.Request) {
-	snapshot, err := s.backups.Backup(request.Context(), request.PathValue("id"))
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
+	snapshot, err := s.backups.Backup(ctx, request.PathValue("id"))
 	if err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, err)
 		return
@@ -593,7 +609,12 @@ func (s *Server) backup(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) syncGame(writer http.ResponseWriter, request *http.Request) {
-	if err := s.sync.SyncGame(request.Context(), request.PathValue("id")); err != nil {
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
+	if err := s.sync.SyncGame(ctx, request.PathValue("id")); err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, err)
 		return
 	}
@@ -601,7 +622,12 @@ func (s *Server) syncGame(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) syncAll(writer http.ResponseWriter, request *http.Request) {
-	result, err := s.sync.SyncNow(request.Context())
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
+	result, err := s.sync.SyncNow(ctx)
 	if errors.Is(err, core.ErrSyncInProgress) {
 		writeError(writer, http.StatusConflict, err)
 		return
@@ -619,7 +645,16 @@ func (s *Server) syncAll(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) reconcileRemote(writer http.ResponseWriter, request *http.Request) {
-	result, err := s.sync.ReconcileRemote(request.Context())
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
+	result, err := s.sync.ReconcileRemote(ctx)
+	if errors.Is(err, core.ErrReconcileInProgress) {
+		writeError(writer, http.StatusConflict, err)
+		return
+	}
 	if err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, err)
 		return
@@ -628,8 +663,13 @@ func (s *Server) reconcileRemote(writer http.ResponseWriter, request *http.Reque
 }
 
 func (s *Server) deleteSnapshot(writer http.ResponseWriter, request *http.Request) {
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
 	remoteToo := request.URL.Query().Get("remote") != "false"
-	if err := s.backups.DeleteSnapshot(request.Context(), request.PathValue("id"), request.PathValue("snapshot"), remoteToo); err != nil {
+	if err := s.backups.DeleteSnapshot(ctx, request.PathValue("id"), request.PathValue("snapshot"), remoteToo); err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, err)
 		return
 	}
@@ -637,7 +677,12 @@ func (s *Server) deleteSnapshot(writer http.ResponseWriter, request *http.Reques
 }
 
 func (s *Server) discover(writer http.ResponseWriter, request *http.Request) {
-	writeJSON(writer, http.StatusOK, s.discovery.DiscoverNow(request.Context()))
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
+	writeJSON(writer, http.StatusOK, s.discovery.DiscoverNow(ctx))
 }
 
 func (s *Server) searchCatalog(writer http.ResponseWriter, request *http.Request) {
@@ -664,6 +709,10 @@ func (s *Server) remapGame(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) selectFolder(writer http.ResponseWriter, request *http.Request) {
+	// People can take longer than the normal response timeout to pick a folder.
+	if !clearWriteDeadline(writer) {
+		return
+	}
 	selected, err := platform.SelectFolder(request.Context())
 	if err != nil {
 		if errors.Is(err, platform.ErrCanceled) {
@@ -681,8 +730,13 @@ func (s *Server) configureLocal(writer http.ResponseWriter, request *http.Reques
 	if !decodeJSON(writer, request, &input) {
 		return
 	}
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
 	input.LocalBackupDir = strings.TrimSpace(input.LocalBackupDir)
-	if err := s.discovery.ConfigureLocal(request.Context(), input); err != nil {
+	if err := s.discovery.ConfigureLocal(ctx, input); err != nil {
 		writeError(writer, http.StatusBadRequest, err)
 		return
 	}
@@ -730,7 +784,12 @@ func (s *Server) configureAutomation(writer http.ResponseWriter, request *http.R
 }
 
 func (s *Server) restore(writer http.ResponseWriter, request *http.Request) {
-	preRestore, err := s.backups.Restore(request.Context(), request.PathValue("id"), request.PathValue("snapshot"))
+	ctx, done, ok := s.operations.begin(request.Context(), writer)
+	if !ok {
+		return
+	}
+	defer done()
+	preRestore, err := s.backups.Restore(ctx, request.PathValue("id"), request.PathValue("snapshot"))
 	if err != nil {
 		writeError(writer, http.StatusUnprocessableEntity, err)
 		return
@@ -802,8 +861,7 @@ func (s *Server) eventStream(writer http.ResponseWriter, request *http.Request) 
 	}
 	// Streams outlive the normal response timeout. Idle heartbeats below keep
 	// disconnected clients detectable without replaying stored activity.
-	if err := http.NewResponseController(writer).SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("configure event stream deadline", "error", err)
+	if !clearWriteDeadline(writer) {
 		return
 	}
 	writer.Header().Set("Content-Type", "text/event-stream")
@@ -1045,7 +1103,7 @@ func validateLoopback(address string) error {
 
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writer.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: https:; style-src 'self'; script-src 'self'; connect-src 'self'")
+		writer.Header().Set("Content-Security-Policy", contentSecurityPolicy)
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
 		writer.Header().Set("Referrer-Policy", "no-referrer")
 		next.ServeHTTP(writer, request)
@@ -1083,22 +1141,4 @@ func loopbackHost(hostPort string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-func spaHandler(assets fs.FS) http.Handler {
-	files := http.FileServer(http.FS(assets))
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		path := strings.TrimPrefix(request.URL.Path, "/")
-		if path == "" {
-			path = "index.html"
-		}
-		if strings.HasPrefix(path, "api/") {
-			http.NotFound(writer, request)
-			return
-		}
-		if _, err := fs.Stat(assets, path); err != nil {
-			request.URL.Path = "/"
-		}
-		files.ServeHTTP(writer, request)
-	})
 }
