@@ -25,12 +25,15 @@ type Target struct {
 type pendingChange struct {
 	first time.Time
 	due   time.Time
+	// told is set once someone knows about this change.
+	told bool
 }
 
 type Manager struct {
 	watcher *fsnotify.Watcher
 	update  chan []Target
 	jobs    chan string
+	changes chan string
 	done    chan struct{}
 	once    sync.Once
 	workers sync.WaitGroup
@@ -45,6 +48,7 @@ func New() (*Manager, error) {
 		watcher: watched,
 		update:  make(chan []Target, 1),
 		jobs:    make(chan string, 32),
+		changes: make(chan string, 32),
 		done:    make(chan struct{}),
 	}, nil
 }
@@ -65,25 +69,29 @@ func (m *Manager) Reconcile(targets []Target) {
 	}
 }
 
-func (m *Manager) Start(ctx context.Context, backup func(context.Context, string)) {
-	m.workers.Add(2)
+// Start calls changed when a game's saves begin to change, and backup once they
+// have been quiet for long enough.
+func (m *Manager) Start(ctx context.Context, changed, backup func(context.Context, string)) {
+	m.workers.Add(3)
 	go func() {
 		defer m.workers.Done()
 		m.run(ctx)
 	}()
-	go func() {
-		defer m.workers.Done()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-m.done:
-				return
-			case gameID := <-m.jobs:
-				backup(ctx, gameID)
+	for jobs, work := range map[chan string]func(context.Context, string){m.changes: changed, m.jobs: backup} {
+		go func() {
+			defer m.workers.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-m.done:
+					return
+				case gameID := <-jobs:
+					work(ctx, gameID)
+				}
 			}
-		}
-	}()
+		}()
+	}
 }
 
 func (m *Manager) Close() error {
@@ -159,9 +167,21 @@ func (m *Manager) handleEvent(event fsnotify.Event, targets map[string][]Target,
 			if !exists {
 				change.first = now
 			}
+			// The watch may sit above a save folder that does not exist yet.
+			change.told = change.told || within(target.Path, event.Name) && m.tell(target.GameID)
 			change.due = snapshotDue(now, change.first, lastQueued[target.GameID], target.Policy)
 			pending[target.GameID] = change
 		}
+	}
+}
+
+// tell reports whether word of a change got through.
+func (m *Manager) tell(gameID string) bool {
+	select {
+	case m.changes <- gameID:
+		return true
+	default:
+		return false
 	}
 }
 

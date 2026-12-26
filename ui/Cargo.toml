@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["app", "xtask"]
+default-members = ["app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+# The UI ships inside the Go binary, so size matters as much as speed.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+# Build tooling should not inherit the slow size-focused profile.
+[profile.dev.package."*"]
+opt-level = 1

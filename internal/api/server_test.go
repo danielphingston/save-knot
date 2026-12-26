@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,23 +177,6 @@ func TestServerIsLoopbackOnly(t *testing.T) {
 	}
 	if err := validateLoopback("0.0.0.0:32147"); err == nil {
 		t.Fatal("public listen address was accepted")
-	}
-}
-
-func TestEmbeddedUIAppServesIndexAndSPAFallback(t *testing.T) {
-	t.Parallel()
-	assets, err := fs.Sub(webFiles, "web")
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := spaHandler(assets)
-	for _, target := range []string{"/", "/settings/r2"} {
-		request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `id="app"`) || !strings.Contains(response.Body.String(), `/app.js`) {
-			t.Fatalf("embedded app was not served for %s: %d %s", target, response.Code, response.Body.String())
-		}
 	}
 }
 

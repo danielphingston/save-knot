@@ -24,12 +24,14 @@ type Store interface {
 
 var transientTypes = []string{
 	"catalog.updated",
+	"game.active",
 	"restore.started",
 	"snapshot.skipped",
 	"snapshot.started",
 	"storage.reconcile.started",
 	"sync.progress",
 	"sync.started",
+	"sync.unchanged",
 }
 
 func New() *Bus {
@@ -81,6 +83,13 @@ func (b *Bus) Subscribe(size int) (<-chan core.Event, func()) {
 		}
 		b.mu.Unlock()
 	}
+}
+
+// Watched reports whether anyone is listening, such as an open page.
+func (b *Bus) Watched() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return len(b.subscribers) > 0
 }
 
 // ActivityPage reads one bounded page directly from durable storage.

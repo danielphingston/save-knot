@@ -954,30 +954,23 @@ credential_ref = "saveknot-r2-default"
 
 # 18. Local UI technology
 
-I'd use:
+The UI is one zoomable canvas with games and settings in orbit:
 
 ```text
-Go
-+
-plain HTML/CSS/JavaScript
-+
-embedded static assets
+Rust (egui) → WebAssembly → WebGL
 ```
 
-Keep the browser files directly in:
-
-```text
-internal/api/web/
-```
-
-Then:
+It is compiled ahead of time and embedded in the Go binary, so the running app
+is still one executable with no separate frontend process:
 
 ```go
-//go:embed web/index.html web/styles.css web/app.js web/helpers.mjs
+//go:embed web/index.html web/unbuilt.html web/fallback.css web/boot.js web/dist
+var webFiles embed.FS
 ```
 
-This keeps the local UI small and removes the frontend framework, bundler, and
-package-install step from normal builds.
+An earlier version used plain HTML, CSS, and JavaScript. Turning orbits and a
+continuous zoom through games, backups, folders, and files redraw everything on
+every frame, which suits a GPU canvas better than the DOM. See `ui/README.md`.
 
 The binary serves it at:
 

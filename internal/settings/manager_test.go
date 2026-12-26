@@ -136,6 +136,11 @@ func TestR2HealthTracksVerificationAndFailure(t *testing.T) {
 	if verified.LastSyncedAt != nil {
 		t.Fatalf("R2 verification was incorrectly recorded as a sync: %#v", verified)
 	}
+	manager.RecordR2UpToDate()
+	idle := manager.Config().R2
+	if idle.LastSyncedAt == nil || !idle.LastVerifiedAt.Equal(*verified.LastVerifiedAt) {
+		t.Fatalf("a sync that never contacted R2 counted as verification: %#v", idle)
+	}
 	manager.RecordR2Sync()
 	synced := manager.Config().R2
 	if synced.LastSyncedAt == nil || synced.LastVerifiedAt == nil {

@@ -1,15 +1,21 @@
-.PHONY: build build-windows build-windows-amd64 ui-check fmt fmt-check lint mod-check test test-race cover check
+.PHONY: build build-windows build-windows-amd64 ui ui-check fmt fmt-check lint mod-check test test-race cover check
+
+# Compiles the Rust interface into internal/api/web/dist, which Go embeds.
+ui:
+	cd ui && cargo run --locked --quiet --package xtask
 
 ui-check:
-	node --check internal/api/web/app.js
-	node --test internal/api/web/*.test.mjs
+	cd ui && cargo fmt --all --check
+	cd ui && cargo clippy --locked --workspace --all-targets -- -D warnings
+	cd ui && cargo clippy --locked --package saveknot-ui --target wasm32-unknown-unknown -- -D warnings
+	cd ui && cargo test --locked
 
-build:
+build: ui
 	go build ./cmd/saveknot
 
 build-windows: build-windows-amd64
 
-build-windows-amd64:
+build-windows-amd64: ui
 	mkdir -p dist
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H=windowsgui" -o dist/saveknot-windows-amd64.exe ./cmd/saveknot
 

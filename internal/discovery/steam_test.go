@@ -47,6 +47,23 @@ func TestSteamParsingAndCatalogResolution(t *testing.T) {
 	}
 }
 
+func TestSteamPlayTime(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "appmanifest_1.acf")
+	for value, want := range map[string]time.Time{
+		"1766700000": time.Unix(1_766_700_000, 0).UTC(), "0": {}, "86400": {}, "soon": {}, "": {},
+	} {
+		manifest := "\"AppState\"\n{\n\t\"appid\"\t\t\"1\"\n\t\"installdir\"\t\t\"Game\"\n\t\"LastUpdated\"\t\t\"1766799999\"\n\t\"LastPlayed\"\t\t\"" + value + "\"\n}"
+		if err := os.WriteFile(path, []byte(manifest), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		game, err := parseAppManifest(path)
+		if err != nil || !game.LastPlayed.Equal(want) {
+			t.Errorf("%q: got %v, %v", value, game.LastPlayed, err)
+		}
+	}
+}
+
 func TestDotaSettingsAreFoundOutsideStaleManifestPath(t *testing.T) {
 	root := t.TempDir()
 	base := filepath.Join(root, "steamapps", "common", "dota 2 beta")

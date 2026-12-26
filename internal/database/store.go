@@ -154,6 +154,9 @@ func (s *Store) initialize(ctx context.Context) error {
 	if err := s.ensureHiddenColumn(ctx); err != nil {
 		return err
 	}
+	if err := s.ensurePlayedColumn(ctx); err != nil {
+		return err
+	}
 	if err := s.backfillSnapshotBlobs(ctx); err != nil {
 		return err
 	}
@@ -256,17 +259,20 @@ func (s *Store) LoadDiagnostics(ctx context.Context) (core.Diagnostics, bool, er
 }
 
 func (s *Store) ensureSyncEnabledColumn(ctx context.Context) (err error) {
-	return s.ensureGameColumn(ctx, "sync_enabled", `ALTER TABLE games ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 1`)
+	_, err = s.ensureGameColumn(ctx, "sync_enabled", `ALTER TABLE games ADD COLUMN sync_enabled INTEGER NOT NULL DEFAULT 1`)
+	return err
 }
 
 func (s *Store) ensureHiddenColumn(ctx context.Context) error {
-	return s.ensureGameColumn(ctx, "hidden", `ALTER TABLE games ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`)
+	_, err := s.ensureGameColumn(ctx, "hidden", `ALTER TABLE games ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`)
+	return err
 }
 
-func (s *Store) ensureGameColumn(ctx context.Context, target, statement string) (err error) {
+// ensureGameColumn adds a missing column and reports whether it had to.
+func (s *Store) ensureGameColumn(ctx context.Context, target, statement string) (added bool, err error) {
 	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(games)`)
 	if err != nil {
-		return fmt.Errorf("inspect games columns: %w", err)
+		return false, fmt.Errorf("inspect games columns: %w", err)
 	}
 	found := false
 	for rows.Next() {
@@ -274,22 +280,22 @@ func (s *Store) ensureGameColumn(ctx context.Context, target, statement string) 
 		var name, dataType string
 		var defaultValue any
 		if err := rows.Scan(&sequence, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return fmt.Errorf("scan games column: %w", errors.Join(err, rows.Close()))
+			return false, fmt.Errorf("scan games column: %w", errors.Join(err, rows.Close()))
 		}
 		if name == target {
 			found = true
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return fmt.Errorf("inspect games columns: %w", err)
+		return false, fmt.Errorf("inspect games columns: %w", err)
 	}
 	if found {
-		return nil
+		return false, nil
 	}
 	if _, err := s.db.ExecContext(ctx, statement); err != nil {
-		return fmt.Errorf("add games.%s: %w", target, err)
+		return false, fmt.Errorf("add games.%s: %w", target, err)
 	}
-	return nil
+	return true, nil
 }
 
 func (s *Store) GamePolicy(ctx context.Context, gameID string) (core.BackupPolicy, error) {
@@ -612,7 +618,7 @@ func (s *Store) ListHiddenGames(ctx context.Context) ([]core.Game, error) {
 func (s *Store) listGames(ctx context.Context, hidden bool) (games []core.Game, err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT
 		g.id, g.catalog_id, g.catalog_name, g.display_name, g.store, g.store_id, g.install_path,
-		g.image, g.notes, g.enabled, g.sync_enabled, g.hidden, g.last_seen, g.last_change, g.last_backup,
+		g.image, g.notes, g.enabled, g.sync_enabled, g.hidden, g.last_seen, g.last_change, g.last_backup, g.last_played,
 		COUNT(s.id), COALESCE(SUM(s.stored_size), 0),
 		COALESCE(SUM(CASE WHEN s.remote_state != 'synced' THEN 1 ELSE 0 END), 0),
 		(SELECT COUNT(*) FROM game_paths p WHERE p.game_id = g.id AND p.enabled = 1)
@@ -639,7 +645,7 @@ func (s *Store) listGames(ctx context.Context, hidden bool) (games []core.Game, 
 func (s *Store) Game(ctx context.Context, id string) (core.Game, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT
 		g.id, g.catalog_id, g.catalog_name, g.display_name, g.store, g.store_id, g.install_path,
-		g.image, g.notes, g.enabled, g.sync_enabled, g.hidden, g.last_seen, g.last_change, g.last_backup,
+		g.image, g.notes, g.enabled, g.sync_enabled, g.hidden, g.last_seen, g.last_change, g.last_backup, g.last_played,
 		COUNT(s.id), COALESCE(SUM(s.stored_size), 0),
 		COALESCE(SUM(CASE WHEN s.remote_state != 'synced' THEN 1 ELSE 0 END), 0),
 		(SELECT COUNT(*) FROM game_paths p WHERE p.game_id = g.id AND p.enabled = 1)
@@ -659,10 +665,10 @@ type scanner interface {
 func scanGame(row scanner) (core.Game, error) {
 	var game core.Game
 	var enabled, syncEnabled, hidden bool
-	var lastSeen, lastChange, lastBackup sql.NullInt64
+	var lastSeen, lastChange, lastBackup, lastPlayed sql.NullInt64
 	if err := row.Scan(
 		&game.ID, &game.CatalogID, &game.CatalogName, &game.DisplayName, &game.Store, &game.StoreID,
-		&game.InstallPath, &game.Image, &game.Notes, &enabled, &syncEnabled, &hidden, &lastSeen, &lastChange, &lastBackup,
+		&game.InstallPath, &game.Image, &game.Notes, &enabled, &syncEnabled, &hidden, &lastSeen, &lastChange, &lastBackup, &lastPlayed,
 		&game.SnapshotCount, &game.StoredSize, &game.PendingCount, &game.SourceCount,
 	); err != nil {
 		return core.Game{}, fmt.Errorf("scan game: %w", err)
@@ -673,6 +679,7 @@ func scanGame(row scanner) (core.Game, error) {
 	game.LastSeen = timePointer(lastSeen)
 	game.LastChange = timePointer(lastChange)
 	game.LastBackup = timePointer(lastBackup)
+	game.LastPlayed = timePointer(lastPlayed)
 	return game, nil
 }
 
@@ -754,6 +761,10 @@ func (s *Store) SaveSnapshot(ctx context.Context, snapshot core.Snapshot) (err e
 			err = errors.Join(err, tx.Rollback())
 		}
 	}()
+	changed, err := changedSincePrevious(ctx, tx, snapshot)
+	if err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO snapshots
 		(id, game_id, device_id, created_at, file_count, original_size, stored_size, remote_state, manifest)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, snapshot.ID, snapshot.GameID, snapshot.DeviceID,
@@ -765,7 +776,8 @@ func (s *Store) SaveSnapshot(ctx context.Context, snapshot core.Snapshot) (err e
 	if err := insertSnapshotBlobRefs(ctx, tx, snapshot); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE games SET last_backup = ?, last_change = ? WHERE id = ?`, snapshot.CreatedAt.UnixMilli(), snapshot.CreatedAt.UnixMilli(), snapshot.GameID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE games SET last_backup = ?, last_change = CASE WHEN last_change IS NULL OR last_change < ? THEN ? ELSE last_change END WHERE id = ?`,
+		snapshot.CreatedAt.UnixMilli(), changed.UnixMilli(), changed.UnixMilli(), snapshot.GameID); err != nil {
 		return fmt.Errorf("update last backup: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -805,8 +817,8 @@ func (s *Store) ImportSnapshot(ctx context.Context, snapshot core.Snapshot) (err
 	if err := insertSnapshotBlobRefs(ctx, tx, snapshot); err != nil {
 		return err
 	}
-	timestamp := snapshot.CreatedAt.UnixMilli()
-	if _, err := tx.ExecContext(ctx, `UPDATE games SET last_backup = CASE WHEN last_backup IS NULL OR last_backup < ? THEN ? ELSE last_backup END, last_change = CASE WHEN last_change IS NULL OR last_change < ? THEN ? ELSE last_change END WHERE id = ?`, timestamp, timestamp, timestamp, timestamp, snapshot.GameID); err != nil {
+	timestamp, changed := snapshot.CreatedAt.UnixMilli(), newestChange(snapshot).UnixMilli()
+	if _, err := tx.ExecContext(ctx, `UPDATE games SET last_backup = CASE WHEN last_backup IS NULL OR last_backup < ? THEN ? ELSE last_backup END, last_change = CASE WHEN last_change IS NULL OR last_change < ? THEN ? ELSE last_change END WHERE id = ?`, timestamp, timestamp, changed, changed, snapshot.GameID); err != nil {
 		return fmt.Errorf("update remote game backup time %q: %w", snapshot.GameID, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1010,6 +1022,29 @@ func (s *Store) Snapshot(ctx context.Context, id string) (core.Snapshot, error) 
 		return core.Snapshot{}, fmt.Errorf("load snapshot %q: %w", id, err)
 	}
 	return snapshot, nil
+}
+
+// SnapshotWithPrevious loads one snapshot of a game and the one before it, so a
+// single backup can be compared without decoding the game's whole history. The
+// second result is nil for the oldest snapshot.
+func (s *Store) SnapshotWithPrevious(ctx context.Context, gameID, id string) (core.Snapshot, *core.Snapshot, error) {
+	current, err := snapshotFromRow(s.db.QueryRowContext(ctx, `SELECT manifest FROM snapshots WHERE id = ? AND game_id = ?`, id, gameID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return core.Snapshot{}, nil, fmt.Errorf("%w: %q", core.ErrSnapshotNotFound, id)
+	}
+	if err != nil {
+		return core.Snapshot{}, nil, fmt.Errorf("load snapshot %q: %w", id, err)
+	}
+	previous, err := snapshotFromRow(s.db.QueryRowContext(ctx, `SELECT p.manifest FROM snapshots p JOIN snapshots c ON c.id = ?
+		WHERE p.game_id = c.game_id AND (p.created_at < c.created_at OR (p.created_at = c.created_at AND p.id < c.id))
+		ORDER BY p.created_at DESC, p.id DESC LIMIT 1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return current, nil, nil
+	}
+	if err != nil {
+		return core.Snapshot{}, nil, fmt.Errorf("load snapshot before %q: %w", id, err)
+	}
+	return current, &previous, nil
 }
 
 func (s *Store) HasSnapshot(ctx context.Context, id string) (bool, error) {

@@ -66,19 +66,6 @@ func TestActivityPagesAreBoundedAndValidateCursors(t *testing.T) {
 	}
 }
 
-func TestPlainUIAssetsAreEmbedded(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"index.html", "styles.css", "app.js", "helpers.mjs"} {
-		data, err := webFiles.ReadFile("web/" + name)
-		if err != nil || len(data) == 0 {
-			t.Fatalf("missing UI asset %s: %v", name, err)
-		}
-		if strings.Contains(string(data), "solid-js") {
-			t.Fatalf("framework code remains in %s", name)
-		}
-	}
-}
-
 type streamResponse struct {
 	*httptest.ResponseRecorder
 	deadline time.Time

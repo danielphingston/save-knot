@@ -118,7 +118,7 @@ func (r *R2) Put(ctx context.Context, key, contentType, encoding string, body io
 		input.ContentEncoding = aws.String(encoding)
 	}
 	if _, err := r.client.PutObject(ctx, input); err != nil {
-		return fmt.Errorf("upload R2 object %q: %w", key, err)
+		return serviceError(fmt.Sprintf("upload R2 object %q", key), err)
 	}
 	return nil
 }
@@ -126,7 +126,7 @@ func (r *R2) Put(ctx context.Context, key, contentType, encoding string, body io
 func (r *R2) Delete(ctx context.Context, key string) error {
 	fullKey := r.key(key)
 	if _, err := r.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(r.bucket), Key: aws.String(fullKey)}); err != nil {
-		return fmt.Errorf("delete R2 object %q: %w", key, err)
+		return serviceError(fmt.Sprintf("delete R2 object %q", key), err)
 	}
 	return nil
 }
@@ -134,7 +134,7 @@ func (r *R2) Delete(ctx context.Context, key string) error {
 func (r *R2) Get(ctx context.Context, key string) (io.ReadCloser, int64, error) {
 	output, err := r.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(r.bucket), Key: aws.String(r.key(key))})
 	if err != nil {
-		return nil, 0, fmt.Errorf("download R2 object %q: %w", key, err)
+		return nil, 0, serviceError(fmt.Sprintf("download R2 object %q", key), err)
 	}
 	return output.Body, aws.ToInt64(output.ContentLength), nil
 }
@@ -149,7 +149,7 @@ func (r *R2) List(ctx context.Context, prefix string) ([]Object, error) {
 			Bucket: aws.String(r.bucket), Prefix: aws.String(fullPrefix), ContinuationToken: continuation,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("list R2 objects under %q: %w", prefix, err)
+			return nil, serviceError(fmt.Sprintf("list R2 objects under %q", prefix), err)
 		}
 		for _, item := range output.Contents {
 			key := aws.ToString(item.Key)

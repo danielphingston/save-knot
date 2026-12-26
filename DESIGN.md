@@ -1,41 +1,29 @@
 ---
 version: alpha
 name: SaveKnot
-description: A local-first game save monitor with precise backup telemetry and calm desktop controls.
+description: A local-first game save monitor where games and settings orbit a center you can zoom into.
 colors:
-  primary: "#4ade80"
-  background: "#0a0c0e"
-  surface: "#0f1318"
+  primary: "#96aaff"
+  background: "#0d0d13"
+  surface: "#16161f"
+  raised: "#21212d"
+  line: "#2c2c3b"
+  line-strong: "#4a4a61"
+  text: "#f7f6fc"
+  text-soft: "#cdcadc"
+  text-faint: "#a09cb6"
+  good: "#5ee6ac"
+  warn: "#ffc466"
+  bad: "#ff7c8a"
 typography:
   sans:
-    fontFamily: "Geist, Inter, ui-sans-serif, system-ui, sans-serif"
+    fontFamily: "Geist"
   mono:
-    fontFamily: "JetBrains Mono, ui-monospace, SFMono-Regular, Consolas, monospace"
+    fontFamily: "Geist Mono"
 rounded:
-  control: "8px"
-  card: "12px"
-  panel: "16px"
-spacing:
-  page-gutter: "clamp(24px, 4.6vw, 68px)"
-  section-gap: "38px"
-  control-gap: "8px"
-components:
-  button:
-    backgroundColor: "#4ade80"
-    textColor: "#0a0c0e"
-    rounded: "8px"
-  game-card:
-    backgroundColor: "#0f1318"
-    textColor: "#f2f5f8"
-    rounded: "12px"
-  panel:
-    backgroundColor: "#0f1318"
-    textColor: "#f2f5f8"
-    rounded: "16px"
-  field:
-    backgroundColor: "#0a0c0e"
-    textColor: "#f2f5f8"
-    rounded: "8px"
+  control: "7px"
+  button: "15px"
+  dialog: "18px"
 ---
 
 # SaveKnot Design System
@@ -44,73 +32,83 @@ components:
 
 ### Creative North Star
 
-The UI feels like a well-made save monitor in a quiet control room: stable surfaces, compact telemetry, and a single live accent. It keeps Stitch's dark cyber-precision direction but softens the card corners and surface contrast for long desktop sessions.
+A small universe of your games. The library sits in the middle, settings circle it, and every game has its place on the orbits around them. Scrolling flies toward whatever is under the pointer, and it says more about itself the closer it gets: a picture, a name, a status, facts, buttons, and then its own backups in orbit. Dark glass, soft light, and color that comes from the games themselves keep attention on them.
+
+The unbroken zoom follows [Continuous UI](https://github.com/chuanqisun/continuous-ui) by Sun Chuanqi.
 
 ### Product context and register
 
 - **Audience and primary job:** Desktop players managing local snapshots and optional Cloudflare R2 sync.
-- **Target market(s) and evidence:** English-language desktop utility; no region-specific workflow is established in the repository.
-- **Locale(s) and language policy:** Browser locale formats dates; interface copy is English.
 - **Usage scene:** Desktop dashboard used to inspect game saves, restore versions, and adjust background tasks.
-- **Register:** Product utility across Games, Game Details, Activity, and Settings.
-- **Memorable signature:** Consistent cover panels, including generated initials plates when artwork is unavailable.
-- **Restraint:** Status, path, time, and snapshot content remain easy to scan; glow is reserved for selected/live states.
-- **Anti-references:** Boxy generic admin grids, oversized placeholder initials, and pill-shaped controls everywhere.
-- **Token ownership/runtime mapping:** `internal/api/web/styles.css` is the canonical runtime token source. This file mirrors it. `--accent` maps to primary actions, focus, and selected state; `--bg`, `--panel`, `--panel-raised`, `--line`, `--text`, and `--muted` map to surfaces and type. Radius tokens map to `--radius-control`, `--radius-card`, and `--radius-panel`. Accent overrides under `:root[data-accent]` adapt those semantic runtime variables for Lime, Violet, and Coral. Review token drift with `make ui-check` and rendered desktop inspection.
+- **Register:** Product utility. Plain words for people who play games, not for people who run servers.
+- **Memorable signature:** Game icons turning around the center, and the unbroken zoom from all of them to one file in one backup.
+- **Anti-references:** Page transitions that pretend to be zooms, motion that makes something hard to click, decoration that competes with status.
+- **Token ownership:** `ui/app/src/theme.rs` is the runtime source of every color and size. This file mirrors it. A test there holds all text to 4.5:1 contrast on every surface.
 
 ## Colors
 
-The near-black background (`#0a0c0e`), panel (`#0f1318`), and raised surface (`#151a21`) keep attention on saved data. Foreground and secondary text use `#f2f5f8` and `#9aa8b6`; borders use a 9% white-blue hairline. The default telemetry green (`#4ade80`) marks primary actions, selected navigation, live state, and focus. Violet (`#b9a6ff`) and Coral (`#ff907d`) are user-selected accent themes. Warning amber (`#fbbf24`) and destructive rose (`#fb7185`) keep their meanings in every theme. Scrollbars use `#35404a` on the near-black track.
+The background is `#0d0d13`, lit from two corners by the accent. An accent is a pair of colors: one leads as lines, focus, and things waiting to happen, the other only appears as light. Aurora (`#96aaff` with `#ff5882`) is the default; Sunset (`#ffa670`), Lagoon (`#62d0ff`), and Meadow (`#92e28a`) are choices. Each has a deeper version for the center and the main button, dark enough for white text.
+
+Games bring the rest of the color. A game's trail, its glow, and the glass of its page take the strongest hue of its cover. A game without a picture gets its initials on one of nine color pairs, always the same one.
+
+Color on the edge of a body always means something, so a healthy game has none. Amber needs attention, the accent waits to upload, red failed or destroys. Those keep their meaning under every accent, and always come with words.
 
 ## Typography
 
-Use Geist with Inter and system fallbacks for interface text. Use JetBrains Mono with platform monospace fallbacks for technical labels, timestamps, paths, hashes, and metrics. Display titles are compact and semibold; forms and data keep open line height and readable 11–14px metadata.
+Geist for everything people read, semibold for titles, facts included. Geist Mono only for paths and keys. Text keeps its size while bodies grow; growing bodies show more text, not larger text.
 
-## Layout
+## Orbits
 
-A stable 248px left rail anchors three destinations. A slim status bar sits over a broad document-scrolling workspace. Library controls and summary precede a bounded, paginated grid. Detail content uses a summary header and ordered backup history; Settings uses vertically stacked forms. Desktop widths are the product target. Keep the existing narrow-window fallback usable without adding a mobile-specific surface.
+The library is the center. Games orbit it, and seven settings share the rim. Orbits are ellipses that take the shape of the window.
 
-## Elevation & Depth
+The closer a game is, the more recently it was played. This week, this month, and earlier each have orbits of their own, on glass that gets lighter toward the center, with their names on the borders between them. Bodies get smaller on every orbit outward. Games active in the last day pull a trail in the color of their cover, longer the more recent it was. When one becomes active, it glides to the inner orbit in about two seconds, slow enough to follow. The control next to search changes what closest means; other orders have no ages.
 
-Use tonal panels, subtle 1px borders, and modest card shadows. No blur layers are needed except the cover badge over real artwork. Active and live states may carry a restrained accent halo.
+Any number of games has to fit without scrolling:
 
-## Shapes
+1. A few games get large icons on one or two orbits.
+2. As the library grows, all icons shrink together, down to 60% of the largest size.
+3. After that the inner orbit keeps its size, and each orbit further out is a fixed fraction smaller. However many games there are, the orbits end inside the window. The rim turns to dust, and zooming in turns dust back into icons.
 
-Use 8px controls, 12px cards, and 16px major panels. Navigation selection uses a narrow accent edge. Badges are compact and squared rather than pill-shaped.
+Search and filters bring matching games to the inner orbits, where they are large again. The rest wait as dust on the rim.
+
+Around a game are its save locations, its skipped files, and its backups, newest first. Around a backup or a folder are its folders and files, changed ones first. Activity and ignored games work the same way.
+
+## Levels of detail
+
+| Radius on screen | Shows |
+|---|---|
+| Under 2.6 | A speck in the game's color |
+| 9 | Its picture |
+| 14, with room around it | Its name |
+| More room | When it was played or what it needs, last backup, size, and cloud state, one line at a time |
+| 30% of a page | Its own orbits |
+| 40% of a page | Its page inside the disc, one row at a time as each fits |
+| Filling the view | Working buttons |
+| Up to the height of the window | The rest of the page |
+
+New detail fades in where it will stay. It never pushes what is already there.
+
+A 46 point strip on top holds the path so far and search. A 30 point strip below holds the connection, how many games need what, and running work. Both float over the orbits.
 
 ## Components
 
-### Foundational visual states
+- **Bodies** are discs with a thin edge that catches the light. A ring outside it appears when a game needs something, and shows how much of its history is in R2 while the rest waits. An exclamation mark flags a game without save files.
+- **Under the pointer** a body swells, the orbits hold still, and everything known about it appears beside it.
+- **The center** shows the number of games and the connection. A sync fills the ring around it, and dots travel to Cloudflare R2 while backups upload.
+- **News:** a wave leaves a game that was just played, backed up, uploaded, or restored.
+- **Buttons:** round at the ends, solid for the one main action, outlined for the rest, red text for anything destructive.
+- **Dialogs** state the consequence in a sentence and repeat the action on the button.
+- **Messages** appear at the bottom right and stay longer when something failed.
 
-Hover changes border and background within 120–180ms. Focus remains visibly outlined. Busy controls keep their dimensions; disabled controls lower contrast. Warning, destructive, success, and accent states combine text and color.
+## Motion
 
-### Buttons and actions
+Orbits turn slowly, the inner ones faster. They hold still while something is under the pointer or being zoomed into, and come to rest after 90 seconds without input. Dragging turns them by hand. Space or Appearance stops them for good.
 
-Primary is solid accent; secondary is a raised outline; destructive actions stay visually quiet until their existing confirmation guard.
-
-### Navigation and data display
-
-Game cards share one cover geometry. Missing artwork uses a framed initials plate on a low-contrast technical pattern. Snapshot history, file changes, and activity keep time, size, and paths aligned and scannable.
-
-### Forms and overlays
-
-Native form fields retain familiar keyboard behavior with shared dark surfaces and focus rings. Existing app dialogs and toast regions keep their placement and hierarchy.
-
-### Iconography
-
-Retain the small existing Unicode navigation symbols and provide text labels alongside them. Do not introduce icons without a clear operational role.
-
-### Motion
-
-Use 120–180ms control feedback, a subtle 2.5s watcher pulse, a short fade/vertical shift between routes, and a named cover transition for a clicked game card. Do not animate unrelated data updates. Respect `prefers-reduced-motion`.
-
-### Content and data visualization
-
-Use direct action verbs and preserve game, snapshot, time, and sync terminology. Numeric values use tabular alignment where available.
+Zoom follows the hand and eases out. A body drifts to the middle just in time to fill the view. Trips across several levels speed up with distance. Bodies glide to a new orbit in under a second. Reduced motion stops the orbits and makes every move immediate.
 
 ## Do's and Don'ts
 
-- **Do:** Keep each status attached to the game or backup it describes.
-- **Do:** Use the selected accent consistently for action and focus.
-- **Don't:** Let missing artwork create a different card layout.
-- **Don't:** use accent color as the only signal for warning or destructive state.
+- **Do** decide what a body shows from its size on screen, never from a mode.
+- **Do** hold still whatever the pointer is over.
+- **Don't** fetch anything because the view moved. Wait until it rests.
+- **Don't** use color as the only sign of a warning or a destructive action.

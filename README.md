@@ -24,17 +24,21 @@ There is no SaveKnot account, hosted backend, central database, analytics servic
 - Custom titles, notes, catalog remapping, pictures, save locations, file exclusions, and per-game backup policy
 - Configurable local backup location, per-game retention, periodic watched-game sync, optional game discovery, and per-user launch at login
 - On-demand sync that checkpoints changed watched games before uploading their pending snapshots
-- Embedded localhost UI, Windows tray controls, native folder picker, SQLite-cached discovery diagnostics, and a local activity log retained for 30 days across restarts
+- Embedded localhost UI: games and settings in orbit on one zoomable WebGL canvas, written in Rust
+- Windows tray controls, native folder picker, SQLite-cached discovery diagnostics, and a local activity log retained for 30 days across restarts
 - Persistent rotating logs at `<data directory>/logs/saveknot.log`
 - OS credential-vault storage for the R2 secret access key
 
 ## Run it
 
-Requirements: Go 1.26 or newer. Node.js 22 or newer is only needed to run the optional UI regression tests; building the application needs no Node.js or npm.
+Requirements: Go 1.26 or newer, and Rust through [rustup](https://rustup.rs) for the interface. The right Rust version and its WebAssembly target install themselves on first use. Node.js is not needed.
 
 ```sh
+make ui
 go run ./cmd/saveknot
 ```
+
+`make ui` compiles the interface once; repeat it after changing `ui/`. Without it, SaveKnot still backs up, syncs, and serves its API, and the page explains the missing step.
 
 Open <http://127.0.0.1:32147>. SaveKnot stores its state beneath the operating system's user configuration directory. For an isolated development instance:
 
@@ -50,9 +54,9 @@ make build-windows
 
 The executable is written to `dist/saveknot-windows-amd64.exe`.
 
-The plain HTML, CSS, and JavaScript UI lives in `internal/api/web/` and is embedded directly by Go. Run `make build` after editing it, or restart `go run ./cmd/saveknot`. There is no frontend bundler, framework, package installation, or separate development server. `make ui-check` runs dependency-free JavaScript checks and regression tests.
+The interface lives in [`ui/`](ui/README.md) as Rust, compiled to WebAssembly and drawn with WebGL. Games and settings orbit the library in the middle. Scrolling zooms continuously from all of them to one game, a backup, a folder, and a single file, and each shows more as it grows. Games played this week circle right around the middle, those of this month after them, and older ones further out. Outer orbits shrink as the library grows, so every game stays on screen. It needs a browser with WebGL. `make ui-check` runs its formatting, lint, and tests.
 
-The UI renders games, snapshots, file lists, and activity in bounded pages. Artwork loads lazily; file details exist only while expanded. Live updates use one event connection, pause while the tab is hidden, and preserve open forms. The complete 30-day activity log remains available through paginated history.
+Zooming never contacts R2. The interface asks the local daemon for details only once the view comes to rest, for what is on screen, and keeps them until a live event says they changed. It holds one event connection, closed while the tab is hidden.
 
 The Windows release is linked as a GUI/background executable, so it does not leave a console window open. While it is running, use the SaveKnot notification-area icon to open the local webpage or exit cleanly. For troubleshooting, inspect `%APPDATA%\SaveKnot\logs\saveknot.log`; use `-log-level debug` from PowerShell for more detail.
 
@@ -172,7 +176,11 @@ Dependencies are intentionally narrow and each owns a boundary the standard libr
 
 ## Scope and tradeoffs
 
-- The embedded UI uses plain HTML, CSS, and JavaScript with native dialogs and no runtime dependencies. DOM updates are explicit; regression tests cover helpers and backend contracts. Large lists are paginated to limit browser memory.
+- The embedded UI is a canvas, so orbits can turn and a single zoom can run through every level. The cost is that screen readers cannot read the canvas itself: navigation works from the keyboard and each step is announced, but reading a page's details still needs sight.
+- "Recently played" is the later of two times: when a game's save files last changed, and when Steam last ran it. Steam writes that time to the `appmanifest` files SaveKnot already reads to find games. Epic, GOG, and other games only have the first. The Steam time is read at start, during a scan, and once a minute while the UI is open. It stays on this device.
+- Store covers are downloaded once by the daemon, from Steam's image servers only, and kept on disk. The browser makes no requests to other hosts.
+- After R2 rejects a request or cannot be reached, automatic uploads wait 5 minutes and then up to 2 hours between tries. Local backups continue, and **Sync now** tries at once.
+- Deleting a backup never deletes its content from R2, because another device may still refer to it. Storage in the bucket therefore only grows.
 - Discovery checks store manifests first. The deeper catalog scan is bounded and only evaluates user-anchored rules whose literal parent directory exists; install-root rules are not expanded blindly across the full catalog.
 - Snapshot manifests reference logical source keys, not absolute catalog paths. A restore requires the corresponding save location to be configured on that device.
 - R2 reconciliation intentionally lists snapshot manifests only at startup/manual boundaries. This minimizes Class A operations while still allowing a fresh device to recover remote history.

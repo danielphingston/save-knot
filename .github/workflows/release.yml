@@ -69,7 +69,7 @@ jobs:
 
           previous=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
           if [[ "${EVENT}" == push && -n "${previous}" ]] &&
-            git diff --quiet "${previous}" HEAD -- cmd internal go.mod go.sum; then
+            git diff --quiet "${previous}" HEAD -- cmd internal ui go.mod go.sum; then
             skip "No application changes since ${previous}."
           fi
 
@@ -127,6 +127,13 @@ jobs:
           restore-keys: |
             go-release-windows-amd64-${{ hashFiles('go.sum') }}-
             go-release-windows-amd64-
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ui/target
+          key: ui-release-${{ hashFiles('ui/Cargo.lock', 'ui/rust-toolchain.toml') }}
 
       - name: Build Windows package
         id: package

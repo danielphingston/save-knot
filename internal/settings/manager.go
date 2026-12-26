@@ -156,6 +156,7 @@ func cleanManifestSources(sources []string) ([]string, error) {
 }
 
 type uploadStateInvalidator interface {
+	RequeueSnapshotsFromOtherTargets(context.Context, string) (int, error)
 	InvalidateBlobUploads(context.Context, string) error
 }
 
@@ -224,6 +225,13 @@ func (m *Manager) ConfigureR2(ctx context.Context, settings config.R2, secret st
 	m.mu.RUnlock()
 	if invalidator != nil {
 		identity := strings.Join([]string{settings.AccountID, settings.Bucket, settings.ObjectPrefix()}, "/")
+		requeued, err := invalidator.RequeueSnapshotsFromOtherTargets(ctx, identity)
+		if err != nil {
+			return err
+		}
+		if requeued > 0 {
+			slog.Info("queued existing backups for the newly connected R2 location", "snapshots", requeued)
+		}
 		if err := invalidator.InvalidateBlobUploads(ctx, identity); err != nil {
 			return err
 		}
@@ -294,6 +302,24 @@ func (m *Manager) RecordR2Sync() {
 	updated.R2.LastVerifiedAt = &now
 	updated.R2.LastFailureAt = nil
 	updated.R2.LastError = ""
+	if err := config.Save(m.path, updated); err != nil {
+		slog.Warn("save R2 sync time", "error", err)
+		return
+	}
+	m.config = updated
+}
+
+// RecordR2UpToDate notes a completed sync that had nothing to upload. It leaves
+// the connection health alone because R2 was not contacted.
+func (m *Manager) RecordR2UpToDate() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.config.R2.CredentialID == "" {
+		return
+	}
+	updated := m.config
+	now := time.Now().UTC()
+	updated.R2.LastSyncedAt = &now
 	if err := config.Save(m.path, updated); err != nil {
 		slog.Warn("save R2 sync time", "error", err)
 		return
