@@ -1,6 +1,6 @@
 [package]
 name = "saveknot-ui"
-description = "Continuous, zoomable WebGL interface for SaveKnot"
+description = "Orbiting, zoomable WebGL interface for SaveKnot"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

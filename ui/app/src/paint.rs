@@ -1,10 +1,14 @@
-//! Small drawing helpers shared by cards, pages and bars.
+//! Drawing helpers shared by bodies, pages and bars.
+
+use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 
 use egui::epaint::{Mesh, Vertex};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 
 use crate::describe::{Button, Weight};
+use crate::icon::arc;
 use crate::theme::{self, Accent, Tone, body, mix, mono};
 
 /// Draws one line of text, shortened with "…" when it does not fit.
@@ -12,94 +16,217 @@ pub fn line(painter: &Painter, at: Pos2, anchor: Align2, width: f32, text: &str,
     if width < 6.0 || text.is_empty() {
         return Rect::from_min_size(at, Vec2::ZERO);
     }
-    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
-    job.wrap = TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, ..TextWrapping::default() };
-    let galley = painter.layout_job(job);
+    let galley = fitted(painter, text, font, color, width);
     let rect = anchor.anchor_size(at, galley.size());
     painter.galley(rect.min, galley, color);
     rect
+}
+
+/// One line of text, shortened with "…" to fit `width`.
+pub fn fitted(painter: &Painter, text: &str, font: FontId, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
+    job.wrap = TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, ..TextWrapping::default() };
+    painter.layout_job(job)
 }
 
 pub fn tone_dot(painter: &Painter, at: Pos2, color: Color32) {
     painter.circle_filled(at, 3.0, color);
 }
 
-/// Corner marks around the card in focus.
-pub fn brackets(painter: &Painter, rect: Rect, color: Color32, strength: f32) {
-    let length = 9.0_f32.min(rect.height() * 0.3);
-    let rect = rect.expand(lerp_out(strength));
-    let stroke = Stroke::new(1.5, color.gamma_multiply(strength));
-    for (corner, x, y) in [
-        (rect.left_top(), 1.0, 1.0),
-        (rect.right_top(), -1.0, 1.0),
-        (rect.left_bottom(), 1.0, -1.0),
-        (rect.right_bottom(), -1.0, -1.0),
-    ] {
-        painter.line_segment([corner, corner + vec2(length * x, 0.0)], stroke);
-        painter.line_segment([corner, corner + vec2(0.0, length * y)], stroke);
-    }
-}
-
-fn lerp_out(strength: f32) -> f32 {
-    8.0 - 4.0 * strength
-}
-
-/// Two octaves of "+" marks that trade places as the zoom deepens, so depth
-/// stays visible even over empty space.
-pub fn grid(painter: &Painter, stage: Rect, depth: f32) {
-    const SPACING: f32 = 92.0;
-    let phase = (depth * 2.0).rem_euclid(1.0);
-    let spacing = SPACING * 2.0_f32.powf(phase);
-    let center = stage.center();
-    let reach = (stage.size() / 2.0 / (spacing / 2.0)).ceil();
-    let color = theme::LINE_STRONG;
-    for column in -(reach.x as i32)..=reach.x as i32 {
-        for row in -(reach.y as i32)..=reach.y as i32 {
-            let coarse = column % 2 == 0 && row % 2 == 0;
-            let strength = if coarse { 0.55 } else { 0.55 * phase };
-            if strength < 0.03 {
-                continue;
-            }
-            let at = center + vec2(column as f32, row as f32) * spacing / 2.0;
-            let stroke = Stroke::new(1.0, color.gamma_multiply(strength));
-            painter.line_segment([at - vec2(3.0, 0.0), at + vec2(3.0, 0.0)], stroke);
-            painter.line_segment([at - vec2(0.0, 3.0), at + vec2(0.0, 3.0)], stroke);
-        }
-    }
-}
-
-/// A picture that fades into the card toward its left and bottom edges.
-pub fn faded_picture(painter: &Painter, area: Rect, texture: &TextureHandle, opacity: f32) {
+/// A round picture, cut from the middle of `texture`. `light` gives the
+/// brightness at a height from -1 at the top to 1 at the bottom.
+pub fn round_picture(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    texture: &TextureHandle,
+    light: impl Fn(f32) -> f32,
+) {
+    const RINGS: u32 = 4;
     let size = texture.resolution_vec2();
-    if size.min_elem() < 1.0 || area.width() < 1.0 || area.height() < 1.0 {
+    if size.min_elem() < 1.0 {
         return;
     }
-    // Cover the area without stretching, keeping the middle of the picture.
-    let scale = (area.width() / size.x).max(area.height() / size.y);
-    let shown = area.size() / (size * scale);
-    let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+    let half = Vec2::splat(size.min_elem()) / size / 2.0;
+    let segments = (radius.sqrt() * 9.0).clamp(20.0, 96.0) as u32;
     let mut mesh = Mesh::with_texture(texture.id());
-    const STEPS: u32 = 6;
-    for row in 0..=STEPS {
-        for column in 0..=STEPS {
-            let t = vec2(column as f32, row as f32) / STEPS as f32;
-            let fade = crate::camera::smoothstep(0.0, 0.75, t.x) * (1.0 - crate::camera::smoothstep(0.35, 1.0, t.y));
-            mesh.vertices.push(Vertex {
-                pos: area.min + area.size() * t,
-                uv: uv.min + uv.size() * t,
-                color: Color32::WHITE.gamma_multiply(fade * opacity),
-            });
+    let mut vertex = |at: Vec2, out: f32, solid: f32| {
+        mesh.vertices.push(Vertex {
+            pos: center + at * out,
+            uv: pos2(0.5, 0.5) + at * half,
+            color: Color32::WHITE.gamma_multiply((light(at.y) * solid).clamp(0.0, 1.0)),
+        });
+    };
+    vertex(Vec2::ZERO, 0.0, 1.0);
+    let point = |segment: u32| {
+        let (sin, cos) = (segment as f32 / segments as f32 * TAU).sin_cos();
+        vec2(cos, sin)
+    };
+    for ring in 1..=RINGS {
+        for segment in 0..segments {
+            vertex(point(segment) * (ring as f32 / RINGS as f32), radius, 1.0);
         }
     }
-    let across = STEPS + 1;
-    for row in 0..STEPS {
-        for column in 0..STEPS {
-            let corner = row * across + column;
-            mesh.add_triangle(corner, corner + 1, corner + across);
-            mesh.add_triangle(corner + 1, corner + across, corner + across + 1);
+    // One faint pixel around it, so the edge is smooth.
+    for segment in 0..segments {
+        vertex(point(segment), radius + 1.0, 0.0);
+    }
+    for segment in 0..segments {
+        let next = (segment + 1) % segments;
+        mesh.add_triangle(0, 1 + segment, 1 + next);
+        for ring in 0..RINGS {
+            let (inner, outer) = (1 + ring * segments, 1 + (ring + 1) * segments);
+            mesh.add_triangle(inner + segment, outer + segment, outer + next);
+            mesh.add_triangle(inner + segment, outer + next, inner + next);
         }
     }
     painter.add(mesh);
+}
+
+/// A disc whose color changes from `top` to `bottom`.
+pub fn disc(painter: &Painter, center: Pos2, radius: f32, top: Color32, bottom: Color32) {
+    let segments = (radius.sqrt() * 9.0).clamp(12.0, 128.0) as u32;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, mix(top, bottom, 0.5));
+    for (out, solid) in [(radius, true), (radius + 1.0, false)] {
+        for segment in 0..segments {
+            let (sin, cos) = (segment as f32 / segments as f32 * TAU).sin_cos();
+            let color = if solid { mix(top, bottom, (sin + 1.0) / 2.0) } else { Color32::TRANSPARENT };
+            mesh.colored_vertex(center + vec2(cos, sin) * out, color);
+        }
+    }
+    fan(&mut mesh, segments);
+    painter.add(mesh);
+}
+
+/// Light that fades to nothing at `radius`. It adds to what is behind it.
+pub fn glow(painter: &Painter, center: Pos2, radius: f32, color: Color32, strength: f32) {
+    if strength <= 0.003 || radius < 1.0 {
+        return;
+    }
+    const SEGMENTS: u32 = 48;
+    let light = |amount: f32| {
+        let color = color.gamma_multiply(amount.clamp(0.0, 1.0));
+        Color32::from_rgba_premultiplied(color.r(), color.g(), color.b(), 0)
+    };
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, light(strength));
+    for (out, amount) in [(0.45, strength * 0.36), (1.0, 0.0)] {
+        for segment in 0..SEGMENTS {
+            let (sin, cos) = (segment as f32 / SEGMENTS as f32 * TAU).sin_cos();
+            mesh.colored_vertex(center + vec2(cos, sin) * radius * out, light(amount));
+        }
+    }
+    fan(&mut mesh, SEGMENTS);
+    painter.add(mesh);
+}
+
+/// Joins a center vertex and two rings of vertices around it.
+fn fan(mesh: &mut Mesh, segments: u32) {
+    for segment in 0..segments {
+        let next = (segment + 1) % segments;
+        let (inner, outer) = (1 + segment, 1 + segments + segment);
+        let (inner_next, outer_next) = (1 + next, 1 + segments + next);
+        mesh.add_triangle(0, inner, inner_next);
+        mesh.add_triangle(inner, outer, outer_next);
+        mesh.add_triangle(inner, outer_next, inner_next);
+    }
+}
+
+/// An orbit. Close up, only the part near `near` (an angle) is drawn.
+pub fn orbit(painter: &Painter, center: Pos2, axes: Vec2, near: Option<f32>, stage: Rect, stroke: Stroke) {
+    if stroke.color.a() == 0 || axes.min_elem() < 2.0 {
+        return;
+    }
+    let reach = stage.size().length();
+    let half = near.map_or(PI, |_| (reach * 1.3 / axes.min_elem()).min(PI));
+    if half >= PI {
+        if axes.max_elem() < reach * 12.0 {
+            painter.add(egui::Shape::closed_line(arc(center, axes, 0.0, TAU), stroke));
+        }
+        return;
+    }
+    let near = near.unwrap_or(0.0);
+    let steps = 90;
+    let points = (0..=steps).map(|step| {
+        let angle = near + half * (step as f32 / steps as f32 * 2.0 - 1.0);
+        center + vec2(axes.x * angle.cos(), axes.y * angle.sin())
+    });
+    painter.line(points.collect(), stroke);
+}
+
+/// Two faint clouds of color, far behind everything.
+pub fn nebula(painter: &Painter, stage: Rect, depth: f32, turn: f32, accent: Color32) {
+    let reach = stage.size().length() * 0.5;
+    for (color, angle, share, strength) in
+        [(accent, 0.7, 0.55, 0.055), (Color32::from_rgb(120, 86, 255), 3.6, 0.6, 0.085)]
+    {
+        let (sin, cos) = (angle + turn * 2.0 + depth * 0.05).sin_cos();
+        let at = stage.center() + vec2(cos * stage.width(), sin * stage.height()) * 0.42 * share;
+        glow(painter, at, reach * 1.1, color, strength);
+    }
+}
+
+/// Stars that stream outward as the zoom deepens, so depth stays visible even
+/// over empty space.
+pub fn stars(painter: &Painter, stage: Rect, depth: f32, turn: f32) {
+    const COUNT: u32 = 210;
+    let reach = stage.size().length() * 0.56;
+    for star in 0..COUNT {
+        let noise = |salt: u32| {
+            let mut mixed = (star * 8 + salt).wrapping_mul(0x9E37_79B1);
+            for _ in 0..2 {
+                mixed = (mixed ^ (mixed >> 15)).wrapping_mul(0x85EB_CA6B);
+            }
+            ((mixed ^ (mixed >> 16)) >> 12) as f32 / (1 << 20) as f32
+        };
+        let speed = 0.16 + 0.3 * noise(3);
+        let phase = (noise(1) + depth * speed).rem_euclid(1.0);
+        let angle = noise(2) * TAU + turn * (0.3 + speed);
+        let distance = reach * (phase * 3.0 - 3.0).exp();
+        let at = stage.center() + vec2(angle.cos(), angle.sin()) * distance;
+        if !stage.contains(at) {
+            continue;
+        }
+        let light = (phase * PI).sin().max(0.0) * (0.24 + 0.7 * noise(5).powi(3));
+        let size = 0.7 + 1.1 * noise(4).powi(3);
+        let color = mix(theme::TEXT_SOFT, Color32::from_rgb(120, 170, 255), noise(6)).gamma_multiply(light);
+        painter.rect_filled(Rect::from_center_size(at, Vec2::splat(size * 1.6)), size, color);
+    }
+}
+
+/// How wide a row of widgets is when it does not have to wrap.
+pub fn natural_width(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut egui::Ui),
+) -> f32 {
+    let room = ui.available_rect_before_wrap();
+    let endless = Rect::from_min_size(room.min, vec2(4000.0, 200.0));
+    let measure = egui::UiBuilder::new().id_salt((salt, "size")).max_rect(endless).sizing_pass().invisible();
+    let mut trial = ui.new_child(measure.layout(egui::Layout::left_to_right(egui::Align::Center)));
+    add(&mut trial);
+    trial.min_rect().width()
+}
+
+/// Lays a row of widgets out from left to right, centered. They are measured
+/// first, so the row sits still while its page grows.
+pub fn centered(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug + Copy,
+    mut add: impl FnMut(&mut egui::Ui),
+) {
+    let room = ui.available_width();
+    let width = natural_width(ui, salt, &mut add);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        if width < room {
+            let gap = ui.spacing().item_spacing.x;
+            ui.add_space((room - width) / 2.0);
+            ui.spacing_mut().item_spacing.x = gap;
+        }
+        add(ui);
+    });
 }
 
 pub fn progress(painter: &Painter, rect: Rect, values: Option<(f64, f64)>, accent: Accent, time: f64) {
@@ -148,6 +275,9 @@ pub fn still_button(ui: &mut egui::Ui, button: &Button, accent: Accent) {
 
 pub fn button(ui: &mut egui::Ui, button: &Button, accent: Accent) -> bool {
     let response = ui.add_enabled(button.enabled, face(button, accent));
+    if ui.is_sizing_pass() {
+        return false;
+    }
     if response.has_focus() || (response.hovered() && button.enabled) {
         ui.painter().rect_stroke(response.rect.expand(2.0), 5.0, Stroke::new(1.0, accent.color()), StrokeKind::Outside);
     }
@@ -174,7 +304,12 @@ pub fn fact(ui: &mut egui::Ui, label: &str, value: &str) {
     let used =
         line(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, width * 0.62, label, body(12.5), theme::TEXT_FAINT);
     let left = width - used.width() - 12.0;
-    line(ui.painter(), rect.right_center(), Align2::RIGHT_CENTER, left, value, mono(12.0), theme::TEXT_SOFT);
+    let galley = fitted(ui.painter(), value, mono(12.0), theme::TEXT_SOFT, left);
+    let cut = galley.elided;
+    let at = rect.right_center() - vec2(galley.size().x, galley.size().y / 2.0);
+    ui.painter().galley(at, galley, theme::TEXT_SOFT);
     ui.painter().hline(rect.x_range(), rect.bottom() + 3.0, Stroke::new(1.0, theme::LINE.gamma_multiply(0.7)));
-    response.on_hover_text(value);
+    if cut {
+        response.on_hover_text(value);
+    }
 }

@@ -27,22 +27,30 @@ pub enum Body {
     Picture(PickedFile),
 }
 
+/// How large a picture has to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    /// A small square from its middle, for a body in orbit.
+    Icon,
+    Full,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
     pub path: String,
     pub body: Body,
     /// Decode the response as a picture instead of returning its bytes.
-    pub picture: bool,
+    pub picture: Option<Picture>,
 }
 
 impl Request {
     pub fn get(path: impl Into<String>) -> Self {
-        Self { method: Method::Get, path: path.into(), body: Body::None, picture: false }
+        Self { method: Method::Get, path: path.into(), body: Body::None, picture: None }
     }
 
     pub fn json(method: Method, path: impl Into<String>, body: &serde_json::Value) -> Self {
-        Self { method, path: path.into(), body: Body::Json(body.to_string()), picture: false }
+        Self { method, path: path.into(), body: Body::Json(body.to_string()), picture: None }
     }
 
     /// A request whose address says it all.

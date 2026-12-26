@@ -14,11 +14,11 @@ use crate::command::{Command, Step};
 use crate::format::progress;
 use crate::library::FileTree;
 use crate::model::{ActivityPage, BackupDetail, BackupSummary, Event, Game, GameDetail, Status};
-use crate::platform::{Failure, Payload, Platform, Request, Signal};
+use crate::platform::{Failure, Payload, Picture, Platform, Request, Signal};
 use crate::tree::encode;
 
-const PARALLEL: usize = 3;
-const PARALLEL_COVERS: usize = 2;
+const PARALLEL: usize = 5;
+const PARALLEL_COVERS: usize = 4;
 /// Groups the burst of events one backup produces into a single refresh.
 const EVENT_DELAY: f64 = 0.75;
 /// Shared lists are not refreshed more often than this.
@@ -26,7 +26,10 @@ const SHARED_INTERVAL: f64 = 2.0;
 /// A request the view no longer needs is dropped after this long.
 const ABANDON_AFTER: f64 = 0.4;
 const KEEP_DETAILS: usize = 24;
-const KEEP_COVERS: usize = 96;
+const KEEP_COVERS: usize = 480;
+const KEEP_ART: usize = 4;
+/// Games whose news is remembered for the wave around their icon.
+const KEEP_NEWS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Key {
@@ -36,8 +39,13 @@ pub enum Key {
     Activity,
     Game(String),
     Backups(String),
-    Backup { game: String, id: String },
+    Backup {
+        game: String,
+        id: String,
+    },
+    /// A game's picture as an icon, and at full size.
     Cover(String),
+    Art(String),
     Catalog(String),
 }
 
@@ -111,6 +119,9 @@ pub struct Store {
     pub backups: HashMap<String, Vec<BackupSummary>>,
     pub files: HashMap<(String, String), FileList>,
     pub covers: HashMap<String, TextureHandle>,
+    pub art: HashMap<String, TextureHandle>,
+    /// Games something just happened to, and when.
+    pub news: Vec<(String, f64)>,
     pub catalog: HashMap<String, Vec<crate::model::CatalogChoice>>,
     pub progress: SyncProgress,
     pub link: Link,
@@ -118,6 +129,8 @@ pub struct Store {
     pub activity_changed: bool,
     /// Grows whenever data changes, so views know to arrange cards again.
     pub revision: u64,
+    /// Whether a game is ignored, and where it is in its list.
+    shelf: HashMap<String, (bool, usize)>,
     slots: HashMap<Key, Slot>,
     requests: HashMap<u64, Key>,
     jobs: HashMap<u64, Job>,
@@ -156,6 +169,13 @@ impl Store {
     }
 
     pub fn game(&self, id: &str) -> Option<&Game> {
+        // Every body on screen asks for its game in every frame.
+        if let Some((ignored, index)) = self.shelf.get(id)
+            && let Some(game) = if *ignored { &self.ignored } else { &self.games }.get(*index)
+            && game.id == id
+        {
+            return Some(game);
+        }
         self.games.iter().chain(&self.ignored).find(|game| game.id == id)
     }
 
@@ -286,6 +306,7 @@ impl Store {
                     self.outdate_game(game, now);
                     if matches!(command, Command::EditGame(_) | Command::RemovePicture { .. }) {
                         self.outdate(&Key::Cover(game.to_owned()), now);
+                        self.outdate(&Key::Art(game.to_owned()), now);
                     }
                 }
                 if matches!(command, Command::RefreshR2 | Command::SyncAll) {
@@ -412,21 +433,28 @@ impl Store {
         }
         if !event.game_id.is_empty() {
             self.outdate_game(&event.game_id, soon);
+            if matches!(event.kind.as_str(), "snapshot.completed" | "upload.completed" | "restore.completed") {
+                self.news.retain(|(game, _)| *game != event.game_id);
+                self.news.push((event.game_id.clone(), now));
+                let old = self.news.len().saturating_sub(KEEP_NEWS);
+                self.news.drain(..old);
+            }
         }
         self.activity_changed = true;
     }
 
     fn accept(&mut self, key: &Key, payload: Payload, ctx: &egui::Context) -> Result<(), Failure> {
-        self.revision += 1;
         let bytes = match (key, payload) {
-            (Key::Cover(game), Payload::Picture(picture)) => {
-                let texture = ctx.load_texture(format!("cover {game}"), picture, egui::TextureOptions::LINEAR);
-                self.covers.insert(game.clone(), texture);
+            (Key::Cover(game) | Key::Art(game), Payload::Picture(picture)) => {
+                let texture = ctx.load_texture(format!("{key:?}"), picture, egui::TextureOptions::LINEAR);
+                let shelf = if matches!(key, Key::Art(_)) { &mut self.art } else { &mut self.covers };
+                shelf.insert(game.clone(), texture);
                 return Ok(());
             }
             (_, Payload::Bytes(bytes)) => bytes,
             _ => return Ok(()),
         };
+        self.revision += 1;
         match key {
             Key::Status => self.status = read(&bytes)?,
             Key::Games => self.games = read_list(&bytes)?,
@@ -446,7 +474,13 @@ impl Store {
             Key::Catalog(query) => {
                 self.catalog.insert(query.clone(), read_list(&bytes)?);
             }
-            Key::Cover(_) => {}
+            Key::Cover(_) | Key::Art(_) => {}
+        }
+        if matches!(key, Key::Games | Key::Ignored) {
+            let numbered = |ignored: bool, games: &[Game]| {
+                games.iter().enumerate().map(|(index, game)| (game.id.clone(), (ignored, index))).collect::<Vec<_>>()
+            };
+            self.shelf = numbered(true, &self.ignored).into_iter().chain(numbered(false, &self.games)).collect();
         }
         Ok(())
     }
@@ -497,8 +531,9 @@ impl Store {
             if self.requests.len() >= PARALLEL {
                 break;
             }
-            let cover = matches!(key, Key::Cover(_));
-            let covers = self.requests.values().filter(|key| matches!(key, Key::Cover(_))).count();
+            let picture = |key: &Key| matches!(key, Key::Cover(_) | Key::Art(_));
+            let cover = picture(&key);
+            let covers = self.requests.values().filter(|key| picture(key)).count();
             if (cover && covers >= PARALLEL_COVERS) || !(settled || urgent || key.shared()) || !self.due(&key, now) {
                 continue;
             }
@@ -552,10 +587,11 @@ impl Store {
             Key::Backups(id) => Request::get(game(id, "/snapshots?view=summary")),
             Key::Backup { game: id, id: backup } => Request::get(game(id, &format!("/snapshots/{}", encode(backup)))),
             Key::Catalog(query) => Request::get(format!("/api/catalog?q={}", encode(query))),
-            Key::Cover(id) => {
+            Key::Cover(id) | Key::Art(id) => {
                 let image = self.game(id).map_or("", |game| game.image.as_str());
                 let path = if image.starts_with("/artwork/") { image.to_owned() } else { game(id, "/cover") };
-                Request { picture: true, ..Request::get(path) }
+                let picture = if matches!(key, Key::Art(_)) { Picture::Full } else { Picture::Icon };
+                Request { picture: Some(picture), ..Request::get(path) }
             }
         }
     }
@@ -579,11 +615,13 @@ impl Store {
         };
         let details = forget(|key| matches!(key, Key::Backup { .. }), KEEP_DETAILS);
         let covers = forget(|key| matches!(key, Key::Cover(_)), KEEP_COVERS);
+        let art = forget(|key| matches!(key, Key::Art(_)), KEEP_ART);
         let catalog = forget(|key| matches!(key, Key::Catalog(_)), KEEP_DETAILS);
-        for key in details.into_iter().chain(covers).chain(catalog) {
+        for key in details.into_iter().chain(covers).chain(art).chain(catalog) {
             match key {
                 Key::Backup { game, id } => drop(self.files.remove(&(game, id))),
                 Key::Cover(game) => drop(self.covers.remove(&game)),
+                Key::Art(game) => drop(self.art.remove(&game)),
                 Key::Catalog(query) => drop(self.catalog.remove(&query)),
                 _ => {}
             }

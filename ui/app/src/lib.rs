@@ -1,4 +1,4 @@
-//! SaveKnot's interface: a continuous, zoomable canvas drawn with WebGL.
+//! SaveKnot's interface: games and settings in orbit, drawn with WebGL.
 //!
 //! Everything except `browser` also builds natively, where tests drive the
 //! whole interface without a browser.
@@ -7,23 +7,26 @@
 mod app;
 #[cfg(test)]
 mod app_tests;
+mod bars;
 mod camera;
 mod command;
 mod describe;
 #[cfg(test)]
 mod fake;
-mod field;
 mod format;
 mod forms;
-mod layout;
-mod lens;
+mod icon;
 mod library;
 mod model;
+mod orbit;
+mod page;
 mod paint;
 mod platform;
 mod store;
+mod systems;
 mod theme;
 mod tree;
+mod universe;
 
 #[cfg(target_arch = "wasm32")]
 mod browser;

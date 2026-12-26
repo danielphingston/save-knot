@@ -15,10 +15,11 @@ use web_sys::{
 };
 
 use crate::format::{Clock, LocalTime};
-use crate::platform::{Body, Failure, Method, Payload, PickedFile, Platform, Reply, Request, Signal};
+use crate::platform::{Body, Failure, Method, Payload, PickedFile, Picture, Platform, Reply, Request, Signal};
 
-/// Covers are drawn at most this large, so decode no more than that.
-const PICTURE_SIDE: f64 = 512.0;
+/// Pictures are decoded no larger than they are drawn.
+const ICON_SIDE: f64 = 144.0;
+const PICTURE_SIDE: f64 = 640.0;
 
 #[derive(Default)]
 struct Inbox {
@@ -171,7 +172,7 @@ fn prepare(request: &Request, controller: Option<&AbortController>) -> Result<we
         Method::Delete => "DELETE",
     });
     // Pictures may come from the browser's cache after a quick check.
-    init.set_cache(if request.picture { RequestCache::NoCache } else { RequestCache::NoStore });
+    init.set_cache(if request.picture.is_some() { RequestCache::NoCache } else { RequestCache::NoStore });
     if let Some(controller) = controller {
         init.set_signal(Some(&controller.signal()));
     }
@@ -202,9 +203,9 @@ async fn fetch(window: Window, request: Request, controller: Option<AbortControl
     let response = JsFuture::from(window.fetch_with_request(&prepared)).await.map_err(unreachable)?;
     let response: Response = response.unchecked_into();
     let status = response.status();
-    if request.picture && response.ok() {
+    if let Some(picture) = request.picture.filter(|_| response.ok()) {
         let broken = |_| Failure { status: 415, message: "The picture could not be read.".to_owned() };
-        return decode(&window, &response).await.map(Payload::Picture).map_err(broken);
+        return decode(&window, &response, picture).await.map(Payload::Picture).map_err(broken);
     }
     let body = response.array_buffer().map_err(unreachable)?;
     let bytes = Uint8Array::new(&JsFuture::from(body).await.map_err(unreachable)?).to_vec();
@@ -218,19 +219,30 @@ async fn fetch(window: Window, request: Request, controller: Option<AbortControl
     Err(Failure { status, message })
 }
 
-async fn decode(window: &Window, response: &Response) -> Result<egui::ColorImage, JsValue> {
+async fn decode(window: &Window, response: &Response, picture: Picture) -> Result<egui::ColorImage, JsValue> {
     let blob: Blob = JsFuture::from(response.blob()?).await?.unchecked_into();
     let bitmap: ImageBitmap = JsFuture::from(window.create_image_bitmap_with_blob(&blob)?).await?.unchecked_into();
     let (width, height) = (f64::from(bitmap.width()), f64::from(bitmap.height()));
-    let scale = (PICTURE_SIDE / width.max(height)).min(1.0);
-    let size = [(width * scale).max(1.0) as usize, (height * scale).max(1.0) as usize];
+    // An icon covers its square, and what sticks out is cut off.
+    let (scale, size) = match picture {
+        Picture::Icon => (ICON_SIDE / width.min(height).max(1.0), [ICON_SIDE as usize; 2]),
+        Picture::Full => {
+            let scale = (PICTURE_SIDE / width.max(height)).min(1.0);
+            (scale, [(width * scale).max(1.0) as usize, (height * scale).max(1.0) as usize])
+        }
+    };
+    let (drawn_width, drawn_height) = (width * scale, height * scale);
     let document = window.document().ok_or("no document")?;
     let canvas: HtmlCanvasElement = document.create_element("canvas")?.unchecked_into();
     canvas.set_width(size[0] as u32);
     canvas.set_height(size[1] as u32);
     let context: CanvasRenderingContext2d = canvas.get_context("2d")?.ok_or("no 2d canvas")?.unchecked_into();
     let (width, height) = (size[0] as f64, size[1] as f64);
-    context.draw_image_with_image_bitmap_and_dw_and_dh(&bitmap, 0.0, 0.0, width, height)?;
+    let (left, top) = match picture {
+        Picture::Icon => ((width - drawn_width) / 2.0, (height - drawn_height) / 2.0),
+        Picture::Full => (0.0, 0.0),
+    };
+    context.draw_image_with_image_bitmap_and_dw_and_dh(&bitmap, left, top, drawn_width, drawn_height)?;
     bitmap.close();
     let Clamped(pixels) = context.get_image_data(0.0, 0.0, width, height)?.data();
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, &pixels))

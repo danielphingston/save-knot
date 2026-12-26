@@ -1,27 +1,41 @@
-//! What each card and page says. No drawing happens here, so the words and the
+//! What each body and page says. No drawing happens here, so the words and the
 //! rules behind every button can be tested on their own.
 
 use crate::command::{Command, FolderFor};
-use crate::format::{self, Clock, activity, bytes, count, date_time, is_failure, relative};
+use crate::format::{self, Clock, activity, bytes, count, date_time, is_failure, month_name, relative};
+use crate::icon::Icon;
 use crate::library::{Choice, Health};
 use crate::model::{BackupSummary, FileState, Game, SaveLocation};
 use crate::store::{Key, Link, Store};
 use crate::theme::Tone;
-use crate::tree::{Node, Place, library};
+use crate::tree::{self, Node, Place};
 
+/// The few words that go with a body in orbit. More of them appear as it grows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card {
     pub title: String,
-    /// A title for cards too narrow for the full one.
+    /// The shortest useful name, for crowded orbits.
     pub brief: String,
-    /// Shown at the right edge once the card has room for it.
-    pub short: String,
     pub status: String,
     pub tone: Tone,
     pub facts: Vec<(String, String)>,
     pub note: String,
-    /// Game whose picture belongs on this card.
-    pub cover: Option<String>,
+}
+
+/// What a body looks like.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Face {
+    /// The center of everything.
+    Mark,
+    /// A game: its picture, or its initials until there is one.
+    Game {
+        id: String,
+        initials: String,
+        picture: bool,
+    },
+    Icon(Icon),
+    /// One or two short lines, such as a day and a month.
+    Text(String, String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +66,8 @@ pub enum Act {
     RefreshActivity,
     Retry,
     Accent(crate::theme::Accent),
+    /// Whether the orbits turn by themselves.
+    Spin(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,10 +117,25 @@ pub enum Row {
     Fact(String, String),
     Buttons(Vec<Button>),
     Heading(String, Option<Button>),
-    Item { title: String, detail: String, tone: Tone, buttons: Vec<Button> },
-    Progress { label: String, values: Option<(f64, f64)> },
-    Filter { filter: Filter, yes: &'static str, no: &'static str },
+    Item {
+        title: String,
+        detail: String,
+        tone: Tone,
+        buttons: Vec<Button>,
+    },
+    Progress {
+        label: String,
+        values: Option<(f64, f64)>,
+    },
+    Filter {
+        filter: Filter,
+        yes: &'static str,
+        no: &'static str,
+    },
     Accents,
+    Spin,
+    /// How much new data each recent backup stored, oldest first.
+    History(Vec<u64>),
 }
 
 fn fact(label: &str, value: impl Into<String>) -> Row {
@@ -116,6 +147,8 @@ pub fn title(store: &Store, clock: &dyn Clock, node: &Node) -> String {
         Node::Home => "SaveKnot".to_owned(),
         Node::Place(place) => place.title().to_owned(),
         Node::Game(id) | Node::Ignored(id) => store.game_name(id),
+        Node::Locations(_) => "Save locations".to_owned(),
+        Node::Skipped(_) => "Skipped files".to_owned(),
         Node::Backup { game, id } => match store.backup(game, id) {
             Some(backup) => date_time(clock, Some(&backup.created_at)),
             None => "Backup".to_owned(),
@@ -145,6 +178,7 @@ pub fn needs(node: &Node) -> Vec<Key> {
     match node {
         Node::Place(Place::Activity) | Node::Event(_) => vec![Key::Activity],
         Node::Game(id) => vec![Key::Game(id.clone()), Key::Backups(id.clone())],
+        Node::Locations(id) | Node::Skipped(id) => vec![Key::Game(id.clone())],
         Node::Backup { game, id } | Node::Folder { game, backup: id, .. } | Node::File { game, backup: id, .. } => {
             vec![Key::Backups(game.clone()), Key::Backup { game: game.clone(), id: id.clone() }]
         }
@@ -155,7 +189,7 @@ pub fn needs(node: &Node) -> Vec<Key> {
 /// The data that decides which children a node has.
 pub fn children_key(node: &Node) -> Option<Key> {
     match node {
-        Node::Place(Place::Library) => Some(Key::Games),
+        Node::Home => Some(Key::Games),
         Node::Place(Place::Ignored) => Some(Key::Ignored),
         Node::Place(Place::Activity) => Some(Key::Activity),
         Node::Game(id) => Some(Key::Backups(id.clone())),
@@ -170,8 +204,8 @@ fn sync_label(store: &Store, game: &Game) -> String {
     let pending = game.pending_snapshot_count;
     match (store.status.r2_configured, game.sync_enabled) {
         (false, false) => "Remote sync off".to_owned(),
-        (false, true) if pending > 0 => format!("{pending} pending · Syncs after R2 is connected"),
-        (false, true) => "Syncs after R2 is connected".to_owned(),
+        (false, true) if pending > 0 => format!("{pending} waiting for R2"),
+        (false, true) => "No R2 connected".to_owned(),
         (true, false) => "Sync off".to_owned(),
         (true, true) if pending > 0 => format!("{pending} pending"),
         (true, true) => "Up to date".to_owned(),
@@ -182,21 +216,24 @@ fn missing_saves(game: &Game) -> &'static str {
     if game.source_count == 0 { "No save locations found" } else { "No save files found" }
 }
 
-fn game_card(store: &Store, clock: &dyn Clock, game: &Game) -> Card {
-    let health = Health::of(game, store.status.r2_configured);
-    let tone = match health {
+pub fn health_tone(health: Health) -> Tone {
+    match health {
         Health::NoSaves => Tone::Warn,
         Health::Pending => Tone::Accent,
         Health::Watching => Tone::Good,
         Health::Manual => Tone::Quiet,
-    };
+    }
+}
+
+fn game_card(store: &Store, clock: &dyn Clock, game: &Game) -> Card {
+    let health = Health::of(game, store.status.r2_configured);
+    let tone = health_tone(health);
     let status = match health {
         Health::NoSaves => format!("{} · open to fix", missing_saves(game)),
         _ => health.label().to_owned(),
     };
     Card {
         title: game.display_name.clone(),
-        short: if game.snapshot_count == 0 { "–".to_owned() } else { game.snapshot_count.to_string() },
         status,
         tone,
         facts: vec![
@@ -205,8 +242,77 @@ fn game_card(store: &Store, clock: &dyn Clock, game: &Game) -> Card {
             ("Cloud".to_owned(), sync_label(store, game)),
         ],
         note: game.notes.clone(),
-        cover: (!game.image.is_empty()).then(|| game.id.clone()),
         ..Card::default()
+    }
+}
+
+/// Up to two letters that stand for a name.
+fn initials(name: &str) -> String {
+    let mut words = name.split(|letter: char| !letter.is_alphanumeric()).filter(|word| !word.is_empty());
+    let first = words.next().and_then(|word| word.chars().next());
+    let last = words.next_back().and_then(|word| word.chars().next());
+    first.into_iter().chain(last).flat_map(char::to_uppercase).collect()
+}
+
+/// The ending of a file name, such as "sav".
+fn ending(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, end)) if !stem.is_empty() && !end.is_empty() => end.chars().take(4).collect(),
+        _ => "file".to_owned(),
+    }
+}
+
+pub fn face(store: &Store, clock: &dyn Clock, node: &Node) -> Face {
+    let day = |time: &str| match format::time_of(Some(time)).map(|ms| clock.local(ms)) {
+        Some(time) => Face::Text(time.day.to_string(), month_name(time.month).to_uppercase()),
+        None => Face::Icon(Icon::Save),
+    };
+    match node {
+        Node::Home | Node::Place(Place::Library) => Face::Mark,
+        Node::Place(place) => Face::Icon(match place {
+            Place::Library | Place::Activity => Icon::Activity,
+            Place::Cloud => Icon::Cloud,
+            Place::Schedule => Icon::Clock,
+            Place::Storage => Icon::Drive,
+            Place::Look => Icon::Palette,
+            Place::Discovery => Icon::Radar,
+            Place::Ignored => Icon::Archive,
+        }),
+        Node::Game(id) | Node::Ignored(id) => Face::Game {
+            id: id.clone(),
+            initials: initials(&store.game_name(id)),
+            picture: store.game(id).is_some_and(|game| !game.image.is_empty()),
+        },
+        Node::Locations(_) | Node::Folder { .. } => Face::Icon(Icon::Folder),
+        Node::Skipped(_) => Face::Icon(Icon::Skip),
+        Node::Backup { game, id } => {
+            store.backup(game, id).map_or(Face::Icon(Icon::Save), |backup| day(&backup.created_at))
+        }
+        Node::File { path, .. } => Face::Text(ending(path), String::new()),
+        Node::Event(index) => {
+            let Some(event) = store.activity.events.get(*index) else { return Face::Icon(Icon::Activity) };
+            Face::Icon(match event.kind.split('.').next().unwrap_or_default() {
+                _ if is_failure(event) => Icon::Alert,
+                "snapshot" => Icon::Save,
+                "restore" => Icon::Restore,
+                "upload" | "storage" => Icon::Cloud,
+                "sync" => Icon::Sync,
+                "game" | "discovery" | "catalog" => Icon::Radar,
+                _ => Icon::Activity,
+            })
+        }
+        Node::OlderEvents => Face::Text("…".to_owned(), String::new()),
+    }
+}
+
+/// How much of a game's history is in R2, from 0 to 1.
+pub fn uploaded(store: &Store, game: &str) -> f32 {
+    match store.game(game) {
+        Some(game) if store.status.r2_configured && game.sync_enabled && game.snapshot_count > 0 => {
+            1.0 - (game.pending_snapshot_count as f32 / game.snapshot_count as f32).min(1.0)
+        }
+        _ => 1.0,
     }
 }
 
@@ -239,7 +345,6 @@ fn place_card(store: &Store, clock: &dyn Clock, place: Place) -> Card {
     let mut card = Card { title: place.title().to_owned(), tone: Tone::Accent, ..Card::default() };
     match place {
         Place::Library => {
-            card.short = store.games.len().to_string();
             card.status = count(store.games.len() as u64, "game");
             card.facts = vec![("Backups".to_owned(), total_backups(store).to_string())];
         }
@@ -259,20 +364,19 @@ fn place_card(store: &Store, clock: &dyn Clock, place: Place) -> Card {
                 ];
             }
         }
-        Place::Device => {
-            card.status = "Storage, schedule and appearance".to_owned();
+        Place::Schedule => {
             let automation = &store.status.automation;
             let every = |on: bool, minutes: u32| if on { format!("Every {minutes} min") } else { "Off".to_owned() };
-            card.facts = vec![
-                ("Backups in".to_owned(), store.status.local_backup_dir.clone()),
-                ("Kept per game".to_owned(), store.status.retention_keep.to_string()),
-                (
-                    "Scheduled sync".to_owned(),
-                    every(automation.periodic_sync_enabled, automation.sync_interval_minutes),
-                ),
-                ("Launch at sign-in".to_owned(), if store.status.launch_at_login { "On" } else { "Off" }.to_owned()),
-            ];
+            let sync = every(automation.periodic_sync_enabled, automation.sync_interval_minutes);
+            let scan = every(automation.periodic_discovery_enabled, automation.discovery_interval_minutes);
+            card.status = format!("Sync: {}", sync.to_lowercase());
+            card.facts = vec![("New game scan".to_owned(), scan)];
         }
+        Place::Storage => {
+            card.status = format!("Keeps {} backups per game", store.status.retention_keep);
+            card.facts = vec![("Backups in".to_owned(), store.status.local_backup_dir.clone())];
+        }
+        Place::Look => card.status = "Color and motion".to_owned(),
         Place::Discovery => {
             let last = store.status.diagnostics.discovery.last_run.as_deref();
             card.status = format!("Last scan {}", relative(clock, last));
@@ -283,7 +387,6 @@ fn place_card(store: &Store, clock: &dyn Clock, place: Place) -> Card {
         }
         Place::Ignored => {
             card.tone = Tone::Quiet;
-            card.short = store.ignored.len().to_string();
             card.status = count(store.ignored.len() as u64, "game");
         }
     }
@@ -301,19 +404,31 @@ pub fn card(store: &Store, clock: &dyn Clock, node: &Node) -> Card {
             let kind = if game.store == "custom" { "Removed custom game" } else { "Ignored discovered game" };
             Card {
                 title,
-                short: game.snapshot_count.to_string(),
                 status: kind.to_owned(),
                 facts: vec![("Kept".to_owned(), count(u64::from(game.snapshot_count), "backup"))],
                 ..Card::default()
             }
+        }
+        Node::Locations(id) => {
+            let paths = store.details.get(id).map(|detail| detail.paths.len());
+            let empty = store.game(id).is_some_and(|game| game.available_sources == 0);
+            Card {
+                title,
+                status: paths.map_or_else(String::new, |paths| count(paths as u64, "location")),
+                tone: if empty { Tone::Warn } else { Tone::Accent },
+                ..Card::default()
+            }
+        }
+        Node::Skipped(id) => {
+            let rules = store.details.get(id).map(|detail| detail.exclusions.len());
+            let status = rules.map_or_else(String::new, |rules| count(rules as u64, "pattern"));
+            Card { title, status, tone: Tone::Accent, ..Card::default() }
         }
         Node::Backup { game, id } => {
             let Some(backup) = store.backup(game, id) else { return Card { title, ..Card::default() } };
             Card {
                 title,
                 brief: format::time_of(Some(&backup.created_at))
-                    .map_or_else(String::new, |ms| format::day_label(clock, ms)),
-                short: format::time_of(Some(&backup.created_at))
                     .map_or_else(String::new, |ms| format::clock_time(clock.local(ms), clock.twelve_hour())),
                 status: changes(backup),
                 tone: if backup.synced() { Tone::Good } else { Tone::Accent },
@@ -322,7 +437,6 @@ pub fn card(store: &Store, clock: &dyn Clock, node: &Node) -> Card {
                     ("Stored".to_owned(), place_of(backup).to_owned()),
                 ],
                 note: if backup.registry { "Includes Windows registry data".to_owned() } else { String::new() },
-                ..Card::default()
             }
         }
         Node::Folder { game, backup, path } => {
@@ -335,7 +449,7 @@ pub fn card(store: &Store, clock: &dyn Clock, node: &Node) -> Card {
                 .count();
             Card {
                 title,
-                short: files.len().to_string(),
+                brief: path.rsplit('/').next().unwrap_or(path).to_owned(),
                 status: count(files.len() as u64, "file"),
                 tone: if altered > 0 { Tone::Accent } else { Tone::Quiet },
                 facts: vec![("Size".to_owned(), bytes(size)), ("Changed or new".to_owned(), altered.to_string())],
@@ -350,7 +464,6 @@ pub fn card(store: &Store, clock: &dyn Clock, node: &Node) -> Card {
             let (status, tone) = file_state(file.state);
             Card {
                 title,
-                short: bytes(file.size),
                 status: status.to_owned(),
                 tone,
                 facts: vec![
@@ -366,8 +479,6 @@ pub fn card(store: &Store, clock: &dyn Clock, node: &Node) -> Card {
             let time = event.timestamp.as_str();
             Card {
                 title,
-                short: format::time_of(Some(time))
-                    .map_or_else(String::new, |ms| format::clock_time(clock.local(ms), clock.twelve_hour())),
                 status: detail,
                 tone: if is_failure(event) { Tone::Bad } else { Tone::Quiet },
                 facts: vec![("When".to_owned(), date_time(clock, Some(time)))],
@@ -376,12 +487,7 @@ pub fn card(store: &Store, clock: &dyn Clock, node: &Node) -> Card {
         }
         Node::OlderEvents => {
             let left = (store.activity.total as usize).saturating_sub(store.activity.events.len());
-            Card {
-                title,
-                short: left.to_string(),
-                status: format!("{} more to load", count(left as u64, "event")),
-                ..Card::default()
-            }
+            Card { title, status: format!("{} more to load", count(left as u64, "event")), ..Card::default() }
         }
     }
 }
@@ -421,7 +527,7 @@ pub fn sync_text(store: &Store) -> String {
 
 pub fn sync_button(store: &Store) -> Button {
     if !store.status.r2_configured {
-        return Button::new("Connect R2 to sync", Act::Go(vec![Node::Home, Node::Place(Place::Cloud)]))
+        return Button::new("Connect R2 to sync", Act::Go(tree::place(Place::Cloud)))
             .hint("Backups waiting for upload will sync once R2 is connected.");
     }
     let busy = store.syncing();
@@ -433,9 +539,11 @@ pub fn sync_button(store: &Store) -> Button {
 
 pub fn rows(store: &Store, clock: &dyn Clock, node: &Node) -> Vec<Row> {
     match node {
-        Node::Home => vec![Row::Text("Scroll into anything to see more of it.".to_owned())],
+        Node::Home => Vec::new(),
         Node::Place(place) => place_rows(store, clock, *place),
         Node::Game(id) => game_rows(store, clock, id),
+        Node::Locations(id) => location_rows(store, id),
+        Node::Skipped(id) => skipped_rows(store, id),
         Node::Ignored(id) => ignored_rows(store, id),
         Node::Backup { game, id } => backup_rows(store, clock, game, id),
         Node::Folder { .. } | Node::File { .. } => file_rows(store, clock, node),
@@ -523,12 +631,14 @@ fn place_rows(store: &Store, clock: &dyn Clock, place: Place) -> Vec<Row> {
                 ]));
             }
         }
-        Place::Device => {
-            rows.push(Row::Text("Where backups live and when SaveKnot works. Saved on this device.".to_owned()));
+        // Their forms say it all.
+        Place::Schedule | Place::Storage => {}
+        Place::Look => {
+            rows.push(Row::Text("Kept in this browser only.".to_owned()));
             rows.push(Row::Heading("Accent color".to_owned(), None));
             rows.push(Row::Accents);
-            rows.push(Row::Heading("Device".to_owned(), None));
-            rows.push(fact("ID", store.status.device_id.clone()));
+            rows.push(Row::Heading("Motion".to_owned(), None));
+            rows.push(Row::Spin);
         }
         Place::Discovery => discovery_rows(store, clock, &mut rows),
         Place::Ignored => {
@@ -576,7 +686,6 @@ fn game_rows(store: &Store, clock: &dyn Clock, id: &str) -> Vec<Row> {
     let Some(game) = store.game(id) else { return Vec::new() };
     let own = |command: &Command| command.game() == Some(id);
     let backing_up = store.any_job(|command| own(command) && matches!(command, Command::Backup { .. }));
-    let detail = store.details.get(id);
     let mut rows = Vec::new();
     let store_name = format::store_name(&game.store);
     rows.push(Row::Kicker(if game.store_id.is_empty() {
@@ -586,15 +695,12 @@ fn game_rows(store: &Store, clock: &dyn Clock, id: &str) -> Vec<Row> {
     }));
     let card = game_card(store, clock, game);
     rows.push(Row::Status(card.tone, Health::of(game, store.status.r2_configured).label().to_owned()));
-    if !game.notes.is_empty() {
-        rows.push(Row::Text(game.notes.clone()));
-    }
     if game.available_sources == 0 {
         rows.push(Row::Warning(
             if game.source_count == 0 {
-                "No save locations were found. Add one below before backing up."
+                "No save locations were found. Add one before backing up."
             } else {
-                "The save locations below contain no files. Check them before backing up."
+                "The save locations contain no files. Check them before backing up."
             }
             .to_owned(),
         ));
@@ -608,6 +714,21 @@ fn game_rows(store: &Store, clock: &dyn Clock, id: &str) -> Vec<Row> {
         .enabled(game.available_sources > 0 && !backing_up),
         game_sync_button(store, game),
     ]));
+    if game.available_sources == 0 {
+        let path = [tree::game(id), vec![Node::Locations(id.to_owned())]].concat();
+        rows.push(Row::Buttons(vec![Button::new("Open save locations", Act::Go(path))]));
+    }
+    rows.push(fact("Last backup", date_time(clock, game.last_backup.as_deref())));
+    rows.push(fact("Last change", date_time(clock, game.last_change.as_deref())));
+    rows.push(fact("Backups", format!("{} · {}", game.snapshot_count, bytes(game.stored_size))));
+    if !game.notes.is_empty() {
+        rows.push(Row::Text(game.notes.clone()));
+    }
+    let recent = store.backups.get(id).map_or(&[][..], |backups| &backups[..backups.len().min(40)]);
+    let history: Vec<u64> = recent.iter().rev().map(|backup| backup.stored_size).collect();
+    if history.len() > 1 {
+        rows.push(Row::History(history));
+    }
     if !store.status.r2_configured {
         rows.push(Row::Text(if game.sync_enabled {
             "On this device only. Waiting backups upload once R2 is connected.".to_owned()
@@ -615,51 +736,64 @@ fn game_rows(store: &Store, clock: &dyn Clock, id: &str) -> Vec<Row> {
             "On this device only. Sync stays off for this game until you turn it on in Customize.".to_owned()
         }));
     }
-    rows.push(fact("Last backup", date_time(clock, game.last_backup.as_deref())));
-    rows.push(fact("Last change", date_time(clock, game.last_change.as_deref())));
-    rows.push(fact("Backups", game.snapshot_count.to_string()));
-    rows.push(fact("Stored", bytes(game.stored_size)));
-    let add = Button::new("Add", Act::Open(Dialog::AddLocation { game: id.to_owned(), path: String::new() }));
-    rows.push(Row::Heading("Save locations".to_owned(), Some(add)));
-    match detail {
-        None => rows.push(Row::Text("Loading…".to_owned())),
-        Some(detail) => {
-            if detail.paths.is_empty() {
-                rows.push(Row::Text("None yet. Add a folder to start local backups.".to_owned()));
-            }
-            rows.extend(detail.paths.iter().map(|path| location_row(store, id, path)));
-            if !detail.registry.is_empty() {
-                rows.push(Row::Heading("Windows registry".to_owned(), None));
-                rows.extend(detail.registry.iter().map(|item| Row::Item {
-                    title: item.path.clone(),
-                    detail: "Backed up and restored with its subkeys".to_owned(),
-                    tone: Tone::Good,
-                    buttons: Vec::new(),
-                }));
-            }
-        }
-    }
-    let add = Button::new("Add", Act::Open(Dialog::AddExclusion { game: id.to_owned(), pattern: String::new() }));
-    rows.push(Row::Heading("Skipped files".to_owned(), Some(add)));
-    if let Some(detail) = detail {
-        if detail.exclusions.is_empty() {
-            rows.push(Row::Text("None. For example **/settings.json or **/*.tmp".to_owned()));
-        }
-        rows.extend(detail.exclusions.iter().map(|item| {
-            let command = Command::RemoveExclusion { game: id.to_owned(), exclusion: item.id.clone() };
-            Row::Item {
-                title: item.pattern.clone(),
-                detail: String::new(),
-                tone: Tone::Quiet,
-                buttons: vec![Button::new("Remove", Act::Run(command.clone())).enabled(!store.busy(&command))],
-            }
-        }));
-    }
-    rows.push(Row::Heading("Game".to_owned(), None));
     rows.push(Row::Buttons(vec![
-        Button::new("Customize", Act::EditGame(id.to_owned())).enabled(detail.is_some()),
+        Button::new("Customize", Act::EditGame(id.to_owned())).enabled(store.details.contains_key(id)),
         hide_button(game),
     ]));
+    rows
+}
+
+fn location_rows(store: &Store, id: &str) -> Vec<Row> {
+    let add = Button::new("Add location", Act::Open(Dialog::AddLocation { game: id.to_owned(), path: String::new() }));
+    let mut rows = vec![
+        Row::Kicker(store.game_name(id)),
+        Row::Text("SaveKnot backs up everything in these places.".to_owned()),
+        Row::Buttons(vec![add.weight(Weight::Primary)]),
+    ];
+    let Some(detail) = store.details.get(id) else {
+        rows.push(Row::Text("Loading…".to_owned()));
+        return rows;
+    };
+    if detail.paths.is_empty() {
+        rows.push(Row::Text("None yet. Add a folder to start local backups.".to_owned()));
+    }
+    rows.extend(detail.paths.iter().map(|path| location_row(store, id, path)));
+    if !detail.registry.is_empty() {
+        rows.push(Row::Heading("Windows registry".to_owned(), None));
+        rows.extend(detail.registry.iter().map(|item| Row::Item {
+            title: item.path.clone(),
+            detail: "Backed up and restored with its subkeys".to_owned(),
+            tone: Tone::Good,
+            buttons: Vec::new(),
+        }));
+    }
+    rows
+}
+
+fn skipped_rows(store: &Store, id: &str) -> Vec<Row> {
+    let add =
+        Button::new("Add pattern", Act::Open(Dialog::AddExclusion { game: id.to_owned(), pattern: String::new() }));
+    let mut rows = vec![
+        Row::Kicker(store.game_name(id)),
+        Row::Text("Files that match these patterns stay out of new backups.".to_owned()),
+        Row::Buttons(vec![add.weight(Weight::Primary)]),
+    ];
+    let Some(detail) = store.details.get(id) else {
+        rows.push(Row::Text("Loading…".to_owned()));
+        return rows;
+    };
+    if detail.exclusions.is_empty() {
+        rows.push(Row::Text("None. For example **/settings.json or **/*.tmp".to_owned()));
+    }
+    rows.extend(detail.exclusions.iter().map(|item| {
+        let command = Command::RemoveExclusion { game: id.to_owned(), exclusion: item.id.clone() };
+        Row::Item {
+            title: item.pattern.clone(),
+            detail: String::new(),
+            tone: Tone::Quiet,
+            buttons: vec![Button::new("Remove", Act::Run(command.clone())).enabled(!store.busy(&command))],
+        }
+    }));
     rows
 }
 
@@ -683,7 +817,7 @@ fn hide_button(game: &Game) -> Button {
 
 fn game_sync_button(store: &Store, game: &Game) -> Button {
     if !store.status.r2_configured {
-        return Button::new("Connect R2 to sync", Act::Go(vec![Node::Home, Node::Place(Place::Cloud)]));
+        return Button::new("Connect R2 to sync", Act::Go(tree::place(Place::Cloud)));
     }
     let command = Command::SyncGame { game: game.id.clone() };
     let busy = store.busy(&command);
@@ -760,8 +894,7 @@ fn backup_rows(store: &Store, clock: &dyn Clock, game: &str, id: &str) -> Vec<Ro
             .enabled(!restoring),
         ]),
         fact("Changes", changes(backup)),
-        fact("Files", backup.file_count.to_string()),
-        fact("Size", bytes(backup.original_size)),
+        fact("Files", format!("{} · {}", backup.file_count, bytes(backup.original_size))),
         fact("New data stored", bytes(backup.stored_size)),
         fact("Age", relative(clock, Some(&backup.created_at))),
     ];
@@ -838,9 +971,7 @@ fn event_rows(store: &Store, clock: &dyn Clock, index: usize) -> Vec<Row> {
         );
     }
     if store.games.iter().any(|game| game.id == event.game_id) {
-        let mut path = library();
-        path.push(Node::Game(event.game_id.clone()));
-        buttons.push(Button::new("Open game", Act::Go(path)));
+        buttons.push(Button::new("Open game", Act::Go(tree::game(&event.game_id))));
     }
     rows.push(Row::Buttons(buttons));
     rows
@@ -934,7 +1065,7 @@ pub fn empty_text(store: &Store, node: &Node) -> (String, String) {
         }
     }
     match node {
-        Node::Place(Place::Library) => {
+        Node::Home => {
             own("Add your first game", "Scan for installed games, or choose a save folder to start backing it up.")
         }
         Node::Place(Place::Activity) => own("Quiet for now", "Backups, restores, scans and syncs will appear here."),
@@ -957,6 +1088,27 @@ mod tests {
         let refused = |text: &str| outcome(&command, &Err(text.to_owned())).unwrap();
         assert!(!refused("save data is unchanged since the latest snapshot").0);
         assert_eq!(refused("disk is full"), (true, "disk is full".to_owned()));
+    }
+
+    #[test]
+    fn names_become_short_enough_for_an_icon() {
+        for (name, short) in
+            [("Ashen Harbor", "AH"), ("Moss & Marrow", "MM"), ("hades", "H"), ("ÿ-wing 2", "Ÿ2"), ("", "")]
+        {
+            assert_eq!(initials(name), short);
+        }
+        for (path, short) in
+            [("a/slot-1.sav", "sav"), ("a.b/slot", "file"), (".config", "file"), ("x.settings", "sett")]
+        {
+            assert_eq!(ending(path), short);
+        }
+    }
+
+    #[test]
+    fn the_ring_around_a_game_shows_what_is_uploaded() {
+        let game = Game { sync_enabled: true, snapshot_count: 8, pending_snapshot_count: 2, ..Game::default() };
+        assert_eq!(uploaded(&store(true, game.clone()), "g"), 0.75);
+        assert_eq!(uploaded(&store(false, game), "g"), 1.0);
     }
 
     fn clock() -> FixedClock {

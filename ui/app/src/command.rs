@@ -200,7 +200,7 @@ fn edit_steps(edit: &GameEdit) -> Vec<Step> {
             method: Method::Post,
             path: format!("{path}/image"),
             body: Body::Picture(picture.clone()),
-            picture: false,
+            picture: None,
         };
         steps.push(Step { label: "picture", request });
     }

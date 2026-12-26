@@ -954,7 +954,7 @@ credential_ref = "saveknot-r2-default"
 
 # 18. Local UI technology
 
-The UI is one zoomable canvas:
+The UI is one zoomable canvas with games and settings in orbit:
 
 ```text
 Rust (egui) → WebAssembly → WebGL
@@ -968,9 +968,9 @@ is still one executable with no separate frontend process:
 var webFiles embed.FS
 ```
 
-An earlier version used plain HTML, CSS, and JavaScript. Continuous zoom through
-games, backups, folders, and files redraws every card on every frame, which
-suits a GPU canvas better than the DOM. See `ui/README.md`.
+An earlier version used plain HTML, CSS, and JavaScript. Turning orbits and a
+continuous zoom through games, backups, folders, and files redraw everything on
+every frame, which suits a GPU canvas better than the DOM. See `ui/README.md`.
 
 The binary serves it at:
 

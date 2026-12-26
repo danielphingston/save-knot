@@ -1,9 +1,9 @@
-//! Search, order and grouping for the cards in a field.
+//! Search and order for the bodies on each orbit.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::format::{Clock, days_from_civil, month_name, parse_time, time_of};
-use crate::model::{BackupDetail, BackupSummary, Event, FileState, Game};
+use crate::format::time_of;
+use crate::model::{BackupDetail, FileState, Game};
 use crate::tree::Node;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,6 +17,7 @@ pub enum Choice {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filters {
     pub query: String,
+    pub health: Option<Health>,
     pub watched: Choice,
     pub pending: Choice,
     pub backups: Choice,
@@ -25,12 +26,13 @@ pub struct Filters {
 impl Filters {
     pub fn active(&self) -> bool {
         !self.query.trim().is_empty()
+            || self.health.is_some()
             || self.watched != Choice::Any
             || self.pending != Choice::Any
             || self.backups != Choice::Any
     }
 
-    pub fn matches(&self, game: &Game) -> bool {
+    pub fn matches(&self, game: &Game, r2_connected: bool) -> bool {
         let query = self.query.trim().to_lowercase();
         let allows = |choice: Choice, value: bool| match choice {
             Choice::Any => true,
@@ -39,6 +41,7 @@ impl Filters {
         };
         let named = |name: &str| name.to_lowercase().contains(&query);
         (query.is_empty() || named(&game.display_name) || named(&game.catalog_name))
+            && self.health.is_none_or(|health| health == Health::of(game, r2_connected))
             && allows(self.watched, game.enabled)
             && allows(self.pending, game.pending_snapshot_count > 0)
             && allows(self.backups, game.snapshot_count > 0)
@@ -82,6 +85,8 @@ pub enum Health {
 }
 
 impl Health {
+    pub const ALL: [Self; 4] = [Self::NoSaves, Self::Pending, Self::Watching, Self::Manual];
+
     pub fn of(game: &Game, r2_connected: bool) -> Self {
         if game.available_sources == 0 {
             Self::NoSaves
@@ -94,6 +99,17 @@ impl Health {
         }
     }
 
+    /// Follows a number, as in "2 need a save location".
+    pub fn after(self, count: usize) -> &'static str {
+        match self {
+            Self::NoSaves if count == 1 => "needs a save location",
+            Self::NoSaves => "need a save location",
+            Self::Pending => "waiting to upload",
+            Self::Watching => "watched",
+            Self::Manual => "manual",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::NoSaves => "Needs a save location",
@@ -101,33 +117,6 @@ impl Health {
             Self::Watching => "Watching",
             Self::Manual => "Manual backups",
         }
-    }
-}
-
-/// Cards in display order, split into named groups for the cluster view.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Contents {
-    pub nodes: Vec<Node>,
-    pub groups: Vec<(String, usize)>,
-}
-
-impl Contents {
-    pub fn flat(nodes: Vec<Node>) -> Self {
-        let groups = vec![(String::new(), nodes.len())];
-        Self { nodes, groups }
-    }
-
-    fn grouped<K: Ord>(items: Vec<(K, String, Node)>) -> Self {
-        let mut groups: BTreeMap<K, (String, Vec<Node>)> = BTreeMap::new();
-        for (key, label, node) in items {
-            groups.entry(key).or_insert_with(|| (label, Vec::new())).1.push(node);
-        }
-        let mut contents = Self::default();
-        for (label, nodes) in groups.into_values() {
-            contents.groups.push((label, nodes.len()));
-            contents.nodes.extend(nodes);
-        }
-        contents
     }
 }
 
@@ -143,82 +132,6 @@ pub fn sorted_games(games: &[Game], sort: Sort) -> Vec<&Game> {
         Sort::Backups => sorted.sort_by_key(|game| std::cmp::Reverse(game.snapshot_count)),
     }
     sorted
-}
-
-pub fn library(games: &[Game], sort: Sort, grouped: bool, r2_connected: bool) -> Contents {
-    let games = sorted_games(games, sort);
-    let node = |game: &Game| Node::Game(game.id.clone());
-    if !grouped {
-        return Contents::flat(games.into_iter().map(node).collect());
-    }
-    Contents::grouped(
-        games
-            .into_iter()
-            .map(|game| {
-                let health = Health::of(game, r2_connected);
-                (health, health.label().to_owned(), node(game))
-            })
-            .collect(),
-    )
-}
-
-/// Sort key and label for "Today", "Yesterday", "Last 7 days", then months.
-fn period(clock: &dyn Clock, ms: i64) -> (i64, String) {
-    let day = |ms: i64| {
-        let time = clock.local(ms);
-        let days = days_from_civil(i64::from(time.year), i64::from(time.month), i64::from(time.day));
-        (days, time)
-    };
-    let (today, now) = day(clock.now_ms());
-    let (then, time) = day(ms);
-    match today - then {
-        ..=0 => (0, "Today".to_owned()),
-        1 => (1, "Yesterday".to_owned()),
-        2..=7 => (2, "Last 7 days".to_owned()),
-        _ => {
-            let months = i64::from(now.year - time.year) * 12 + i64::from(now.month) - i64::from(time.month);
-            let year = if now.year == time.year { String::new() } else { format!(" {}", time.year) };
-            (3 + months, format!("{}{year}", month_name(time.month)))
-        }
-    }
-}
-
-pub fn backups(game: &str, backups: &[BackupSummary], grouped: bool, clock: &dyn Clock) -> Contents {
-    let node = |backup: &BackupSummary| Node::Backup { game: game.to_owned(), id: backup.id.clone() };
-    if !grouped {
-        return Contents::flat(backups.iter().map(node).collect());
-    }
-    Contents::grouped(
-        backups
-            .iter()
-            .map(|backup| {
-                let (key, label) = period(clock, parse_time(&backup.created_at).unwrap_or_default());
-                (key, label, node(backup))
-            })
-            .collect(),
-    )
-}
-
-pub fn events(events: &[Event], total: u32, grouped: bool, clock: &dyn Clock) -> Contents {
-    let mut contents = if grouped {
-        Contents::grouped(
-            events
-                .iter()
-                .enumerate()
-                .map(|(index, event)| {
-                    let (key, label) = period(clock, parse_time(&event.timestamp).unwrap_or_default());
-                    (key, label, Node::Event(index))
-                })
-                .collect(),
-        )
-    } else {
-        Contents::flat((0..events.len()).map(Node::Event).collect())
-    };
-    if (events.len() as u32) < total {
-        contents.nodes.push(Node::OlderEvents);
-        contents.groups.push(("Earlier".to_owned(), 1));
-    }
-    contents
 }
 
 /// A backup's files as folders. Chains of single folders become one step, so
@@ -332,40 +245,33 @@ fn location_label(locations: &[&str], location: &str) -> String {
     if earlier == 0 { label } else { format!("{label} ({})", earlier + 1) }
 }
 
-pub fn files(
-    game: &str,
-    backup: &str,
-    folder: &str,
-    tree: &FileTree,
-    detail: &BackupDetail,
-    grouped: bool,
-) -> Contents {
-    let (folders, files) = tree.children(folder);
-    let mut items = Vec::new();
-    for path in folders {
-        items.push((0, "Folders".to_owned(), Node::Folder { game: game.to_owned(), backup: backup.to_owned(), path }));
-    }
-    for path in files {
-        let state = tree.files.get(&path).and_then(|index| detail.files.get(*index)).map(|file| file.state);
-        let (key, label) = match state.unwrap_or_default() {
-            FileState::Changed => (1, "Changed"),
-            FileState::Added => (2, "New"),
-            FileState::Unchanged => (3, "Unchanged"),
-            FileState::Removed => (4, "Removed since the backup before"),
-        };
-        items.push((key, label.to_owned(), Node::File { game: game.to_owned(), backup: backup.to_owned(), path }));
-    }
-    if grouped {
-        Contents::grouped(items)
-    } else {
-        Contents::flat(items.into_iter().map(|(_, _, node)| node).collect())
-    }
+/// What orbits a backup or a folder: folders first, then what changed.
+pub fn files(game: &str, backup: &str, folder: &str, tree: &FileTree, detail: &BackupDetail) -> Vec<Node> {
+    let (folders, mut files) = tree.children(folder);
+    files.sort_by_key(|path| {
+        let file = tree.files.get(path).and_then(|index| detail.files.get(*index));
+        match file.map(|file| file.state).unwrap_or_default() {
+            FileState::Changed => 0,
+            FileState::Added => 1,
+            FileState::Removed => 2,
+            FileState::Unchanged => 3,
+        }
+    });
+    let own = || (game.to_owned(), backup.to_owned());
+    let folders = folders.into_iter().map(|path| {
+        let (game, backup) = own();
+        Node::Folder { game, backup, path }
+    });
+    let files = files.into_iter().map(|path| {
+        let (game, backup) = own();
+        Node::File { game, backup, path }
+    });
+    folders.chain(files).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::FixedClock;
     use crate::model::BackupFile;
 
     fn game(id: &str, name: &str) -> Game {
@@ -377,25 +283,38 @@ mod tests {
         let first = Game { catalog_name: "Catalog".to_owned(), enabled: true, snapshot_count: 2, ..game("a", "First") };
         let second = Game { pending_snapshot_count: 1, ..game("b", "Second") };
         let query = Filters { query: " CATALOG ".to_owned(), ..Filters::default() };
-        assert!(query.matches(&first) && !query.matches(&second));
+        assert!(query.matches(&first, true) && !query.matches(&second, true));
         let strict = Filters { watched: Choice::No, pending: Choice::Yes, backups: Choice::No, ..Filters::default() };
-        assert!(!strict.matches(&first) && strict.matches(&second));
+        assert!(!strict.matches(&first, true) && strict.matches(&second, true));
+        let watching = Filters { health: Some(Health::NoSaves), ..Filters::default() };
+        assert!(watching.active() && !watching.matches(&first, true));
         assert!(strict.active() && !Filters { query: "  ".to_owned(), ..Filters::default() }.active());
     }
 
     #[test]
-    fn library_groups_put_urgent_games_first() {
-        let games = [
-            Game { enabled: true, ..game("ok", "Ok") },
-            Game { available_sources: 0, ..game("lost", "Lost") },
-            Game { sync_enabled: true, pending_snapshot_count: 2, ..game("late", "Late") },
-        ];
-        let contents = library(&games, Sort::Name, true, true);
-        assert_eq!(contents.nodes, ["lost", "late", "ok"].map(|id| Node::Game(id.to_owned())));
-        assert_eq!(contents.groups.len(), 3);
+    fn health_names_the_most_urgent_need() {
+        let lost = Game { available_sources: 0, enabled: true, ..game("lost", "Lost") };
+        let late = Game { sync_enabled: true, pending_snapshot_count: 2, ..game("late", "Late") };
+        assert_eq!(Health::of(&lost, true), Health::NoSaves);
+        assert_eq!(Health::of(&late, true), Health::Pending);
         // Without R2 there is nothing to wait for.
-        assert_eq!(library(&games, Sort::Name, true, false).groups.len(), 3);
-        assert_eq!(Health::of(&games[2], false), Health::Manual);
+        assert_eq!(Health::of(&late, false), Health::Manual);
+        assert_eq!(Health::of(&Game { enabled: true, ..late }, false), Health::Watching);
+    }
+
+    #[test]
+    fn changed_files_come_before_unchanged_ones() {
+        let mut detail = detail(&[("/s", "a.sav"), ("/s", "b.sav"), ("/s", "deep/c.sav"), ("/s", "deep/d.sav")]);
+        detail.files[1].state = FileState::Changed;
+        let nodes = files("g", "b", "", &FileTree::new(&detail), &detail);
+        let paths: Vec<&str> = nodes
+            .iter()
+            .map(|node| match node {
+                Node::Folder { path, .. } | Node::File { path, .. } => path.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(paths, ["deep", "b.sav", "a.sav"]);
     }
 
     #[test]
@@ -442,27 +361,5 @@ mod tests {
         let tree = FileTree::new(&detail(&[("/one/Saves", "slot"), ("/two/Saves", "slot")]));
         assert_eq!(tree.children("").0, ["Saves", "Saves (2)"]);
         assert_eq!(tree.files.len(), 2);
-    }
-
-    #[test]
-    fn older_events_stay_reachable() {
-        let clock = FixedClock(0);
-        let list = vec![Event::default(); 50];
-        let contents = events(&list, 125, false, &clock);
-        assert_eq!(contents.nodes.len(), 51);
-        assert_eq!(contents.nodes.last(), Some(&Node::OlderEvents));
-        assert_eq!(events(&list, 50, false, &clock).nodes.len(), 50);
-    }
-
-    #[test]
-    fn periods_run_from_today_backwards() {
-        let clock = FixedClock(parse_time("2026-12-25T12:00:00Z").unwrap());
-        let label = |time: &str| period(&clock, parse_time(time).unwrap());
-        assert_eq!(label("2026-12-25T01:00:00Z").1, "Today");
-        assert_eq!(label("2026-12-24T23:00:00Z").1, "Yesterday");
-        assert_eq!(label("2026-12-20T23:00:00Z").1, "Last 7 days");
-        assert_eq!(label("2026-12-02T23:00:00Z").1, "Dec");
-        assert_eq!(label("2025-12-02T23:00:00Z").1, "Dec 2025");
-        assert!(label("2025-12-02T23:00:00Z").0 > label("2026-01-02T23:00:00Z").0);
     }
 }

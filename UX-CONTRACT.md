@@ -13,22 +13,24 @@
 | Capability | Canonical owner | Source of truth | Verification |
 |---|---|---|---|
 | Places and addresses | `ui/app/src/tree.rs` | `Node`, `parse_route`, `route` | Rust tests |
+| Orbits and sizes | `ui/app/src/orbit.rs`, `systems.rs` | `pack` | Rust tests |
 | Zoom, pan, trips | `ui/app/src/camera.rs` | Path plus fraction | Rust tests |
-| Card and page content | `ui/app/src/describe.rs` | `Card` and `Row` | Rust tests |
+| Words and buttons | `ui/app/src/describe.rs` | `Card`, `Face`, and `Row` | Rust tests |
 | Changes | `ui/app/src/command.rs` | `Command::steps` | Rust + server tests |
 | Forms and dialogs | `ui/app/src/forms.rs` | API validation | Rust + server tests |
 | Data and request timing | `ui/app/src/store.rs` | `Key` and `Store::want` | Rust tests |
-| Accent and arrangement | `ui/app/src/theme.rs`, `layout.rs` | Validated local preference | Rust tests |
+| Accent and motion | `ui/app/src/theme.rs`, `app.rs` | Validated local preference | Rust tests |
 
 ## Behavior invariants
 
-- Scrolling, pinching, and `+`/`-` zoom continuously through every level. One flick stops at the next level instead of running through several.
-- Clicking or pressing Enter opens a card; Escape goes back one level. The browser's Back button and saved addresses keep working, including those from the earlier interface.
+- Scrolling, pinching, and `+`/`-` zoom continuously through every level. One flick stops at the next level instead of running through several. A view may rest at any size in between.
+- Clicking or pressing Enter flies to a body; Escape goes back one level. A body holds still while the pointer is over it, and even the smallest can be clicked. The browser's Back button and saved addresses keep working, including those from the earlier interface.
 - Zooming only reads from the local daemon, and only once the view is still. It never contacts R2 and never changes anything.
-- Search and filters fade other cards back instead of removing them, so nothing moves while typing.
+- Every game stays on screen at any library size. Search and filters bring matches to the center and keep the rest on the rim.
 - Restore, backup deletion, removing a game or a save location, and disconnecting R2 always ask first and say what will happen. Escape closes the dialog, not the page behind it.
 - Something deleted while it is open closes back to its parent.
 - Live updates never overwrite a form being edited. The R2 secret is dropped as soon as it is saved.
-- Accent and library arrangement are kept in the browser. Blocked storage only means the choice lasts until a reload.
-- With reduced motion, every move is immediate.
+- Orbits stop when asked to, when nobody has touched anything for 90 seconds, and while the tab is hidden.
+- Accent and motion are kept in the browser. Blocked storage only means the choice lasts until a reload.
+- With reduced motion, orbits stand still and every move is immediate.
 - Without WebGL or a compiled interface, the page says so and what to do.

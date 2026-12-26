@@ -1,130 +1,146 @@
 //! The places a person can zoom into, and how they map to addresses.
 
-/// One item on the canvas. Zooming into a node shows its children.
+/// One body in the universe. Its children orbit it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Node {
     Home,
     Place(Place),
     Game(String),
+    /// Where a game's saves are, and which files are left out.
+    Locations(String),
+    Skipped(String),
     Ignored(String),
-    Backup { game: String, id: String },
-    Folder { game: String, backup: String, path: String },
-    File { game: String, backup: String, path: String },
+    Backup {
+        game: String,
+        id: String,
+    },
+    Folder {
+        game: String,
+        backup: String,
+        path: String,
+    },
+    File {
+        game: String,
+        backup: String,
+        path: String,
+    },
     Event(usize),
     OlderEvents,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Place {
+    /// The center everything else orbits.
     Library,
     Activity,
     Cloud,
-    Device,
+    Schedule,
+    Storage,
+    Look,
     Discovery,
     Ignored,
 }
 
 impl Place {
-    pub const ALL: [Self; 6] =
-        [Self::Library, Self::Activity, Self::Cloud, Self::Device, Self::Discovery, Self::Ignored];
+    /// The places on the innermost orbit.
+    pub const ORBIT: [Self; 7] =
+        [Self::Activity, Self::Cloud, Self::Schedule, Self::Storage, Self::Look, Self::Discovery, Self::Ignored];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Library => "Game saves",
+            Self::Library => "Library",
             Self::Activity => "Activity",
             Self::Cloud => "Cloudflare R2",
-            Self::Device => "This device",
+            Self::Schedule => "Schedule",
+            Self::Storage => "Storage",
+            Self::Look => "Appearance",
             Self::Discovery => "Find games",
             Self::Ignored => "Ignored games",
         }
     }
 }
 
-/// Which field of cards a node opens. Each kind remembers its own arrangement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Field {
-    Places,
-    Library,
-    Backups,
-    Files,
-    Events,
-    Ignored,
-    /// A page of controls or a single item: nothing further to zoom into.
-    Leaf,
-}
-
 impl Node {
-    pub fn field(&self) -> Field {
-        match self {
-            Self::Home => Field::Places,
-            Self::Place(Place::Library) => Field::Library,
-            Self::Place(Place::Activity) => Field::Events,
-            Self::Place(Place::Ignored) => Field::Ignored,
-            Self::Game(_) => Field::Backups,
-            Self::Backup { .. } | Self::Folder { .. } => Field::Files,
-            _ => Field::Leaf,
-        }
+    /// Whether anything can orbit this node.
+    pub fn has_orbits(&self) -> bool {
+        matches!(
+            self,
+            Self::Home
+                | Self::Game(_)
+                | Self::Backup { .. }
+                | Self::Folder { .. }
+                | Self::Place(Place::Activity | Place::Ignored)
+        )
     }
 }
 
-pub fn library() -> Vec<Node> {
-    vec![Node::Home, Node::Place(Place::Library)]
+/// Where every game orbits.
+pub fn home() -> Vec<Node> {
+    vec![Node::Home]
 }
 
-/// The nodes to pass through on the way to a file inside a backup.
-fn file_path(game: &str, backup: &str, path: &str) -> Vec<Node> {
-    let mut nodes = library();
-    nodes.push(Node::Game(game.to_owned()));
-    nodes.push(Node::Backup { game: game.to_owned(), id: backup.to_owned() });
-    // Folders on the way are filled in once the file list is known.
-    nodes.push(Node::File { game: game.to_owned(), backup: backup.to_owned(), path: path.to_owned() });
-    nodes
+pub fn game(id: &str) -> Vec<Node> {
+    vec![Node::Home, Node::Game(id.to_owned())]
 }
 
-/// Reads a location hash. Unknown or damaged addresses open the library.
+pub fn place(place: Place) -> Vec<Node> {
+    vec![Node::Home, Node::Place(place)]
+}
+
+/// Reads a location hash. Unknown or damaged addresses open the orbits.
 pub fn parse_route(hash: &str) -> Vec<Node> {
     let trimmed = hash.trim_start_matches('#').trim_start_matches('/');
     let parts: Option<Vec<String>> = trimmed.split('/').map(decode).collect();
     let Some(parts) = parts else {
-        return library();
+        return home();
     };
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-    let place = |place| vec![Node::Home, Node::Place(place)];
+    let inside = |id: &str, node: Node| {
+        let mut path = game(id);
+        path.push(node);
+        path
+    };
+    let backup = |id: &str, backup: &str| Node::Backup { game: id.to_owned(), id: backup.to_owned() };
     match parts.as_slice() {
-        ["home"] => vec![Node::Home],
+        ["library"] => place(Place::Library),
         ["activity"] => place(Place::Activity),
         ["settings", "r2"] => place(Place::Cloud),
-        ["settings"] | ["settings", "device"] => place(Place::Device),
+        ["settings", "schedule"] => place(Place::Schedule),
+        ["settings"] | ["settings", "device" | "storage"] => place(Place::Storage),
+        ["settings", "appearance"] => place(Place::Look),
         ["settings", "find"] => place(Place::Discovery),
         ["ignored"] => place(Place::Ignored),
-        ["games", game] if !game.is_empty() => {
-            let mut path = library();
-            path.push(Node::Game((*game).to_owned()));
+        ["games", id] if !id.is_empty() => game(id),
+        ["games", id, "locations"] => inside(id, Node::Locations((*id).to_owned())),
+        ["games", id, "skipped"] => inside(id, Node::Skipped((*id).to_owned())),
+        ["games", id, version] if !id.is_empty() && !version.is_empty() => inside(id, backup(id, version)),
+        ["games", id, version, file] if !id.is_empty() && !version.is_empty() => {
+            let mut path = inside(id, backup(id, version));
+            // Folders on the way are filled in once the file list is known.
+            path.push(Node::File { game: (*id).to_owned(), backup: (*version).to_owned(), path: (*file).to_owned() });
             path
         }
-        ["games", game, backup] if !game.is_empty() && !backup.is_empty() => {
-            let mut path = file_path(game, backup, "");
-            path.pop();
-            path
-        }
-        ["games", game, backup, file] if !game.is_empty() && !backup.is_empty() => file_path(game, backup, file),
-        _ => library(),
+        _ => home(),
     }
 }
 
 pub fn route(path: &[Node]) -> String {
     match path.last() {
-        None | Some(Node::Home) => "#/home".to_owned(),
+        None | Some(Node::Home) => "#/games".to_owned(),
         Some(Node::Place(place)) => match place {
-            Place::Library => "#/games",
+            Place::Library => "#/library",
             Place::Activity => "#/activity",
             Place::Cloud => "#/settings/r2",
-            Place::Device => "#/settings",
+            Place::Schedule => "#/settings/schedule",
+            Place::Storage => "#/settings/storage",
+            Place::Look => "#/settings/appearance",
             Place::Discovery => "#/settings/find",
             Place::Ignored => "#/ignored",
         }
         .to_owned(),
         Some(Node::Game(game)) => format!("#/games/{}", encode(game)),
+        Some(Node::Locations(game)) => format!("#/games/{}/locations", encode(game)),
+        Some(Node::Skipped(game)) => format!("#/games/{}/skipped", encode(game)),
         Some(Node::Backup { game, id }) => format!("#/games/{}/{}", encode(game), encode(id)),
         Some(Node::Folder { game, backup, .. }) => {
             format!("#/games/{}/{}", encode(game), encode(backup))
@@ -172,16 +188,17 @@ mod tests {
 
     #[test]
     fn routes_round_trip() {
-        let game = "game/id ü".to_owned();
-        let backup = Node::Backup { game: game.clone(), id: "b1".to_owned() };
-        let mut paths = vec![vec![Node::Home]];
-        paths.extend(Place::ALL.map(|place| vec![Node::Home, Node::Place(place)]));
-        let mut path = library();
-        path.push(Node::Game(game.clone()));
+        let id = "game/id ü";
+        let mut paths = vec![home(), game(id)];
+        paths.extend(Place::ORBIT.map(place));
+        paths.push(place(Place::Library));
+        for node in [Node::Locations(id.to_owned()), Node::Skipped(id.to_owned())] {
+            paths.push([game(id), vec![node]].concat());
+        }
+        let mut path = game(id);
+        path.push(Node::Backup { game: id.to_owned(), id: "b1".to_owned() });
         paths.push(path.clone());
-        path.push(backup);
-        paths.push(path.clone());
-        path.push(Node::File { game, backup: "b1".to_owned(), path: "saves/a b.dat".to_owned() });
+        path.push(Node::File { game: id.to_owned(), backup: "b1".to_owned(), path: "saves/a b.dat".to_owned() });
         paths.push(path);
         for path in paths {
             assert_eq!(parse_route(&route(&path)), path);
@@ -190,16 +207,17 @@ mod tests {
 
     #[test]
     fn keeps_existing_addresses_working() {
+        assert_eq!(parse_route("#/games"), home());
         assert_eq!(parse_route("#/games/game%2Fid").last(), Some(&Node::Game("game/id".to_owned())));
         assert_eq!(parse_route("#/settings/r2").last(), Some(&Node::Place(Place::Cloud)));
-        assert_eq!(parse_route("#/settings").last(), Some(&Node::Place(Place::Device)));
+        assert_eq!(parse_route("#/settings").last(), Some(&Node::Place(Place::Storage)));
         assert_eq!(parse_route("#/activity").last(), Some(&Node::Place(Place::Activity)));
     }
 
     #[test]
-    fn damaged_addresses_open_the_library() {
+    fn damaged_addresses_open_the_orbits() {
         for hash in ["", "#/unknown", "#/games/%ZZ", "#/games/%F", "#/games/", "#/games/%FF"] {
-            assert_eq!(parse_route(hash), library(), "{hash}");
+            assert_eq!(parse_route(hash), home(), "{hash}");
         }
     }
 }

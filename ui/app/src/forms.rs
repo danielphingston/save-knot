@@ -88,11 +88,6 @@ fn device_form(status: &Status) -> DeviceForm {
     }
 }
 
-fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(text).font(theme::bold(16.0)).color(theme::TEXT));
-}
-
 fn help(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(12.5).color(theme::TEXT_FAINT));
 }
@@ -133,7 +128,7 @@ fn switch(ui: &mut Ui, on: &mut bool, name: &str, text: &str) {
 fn footer(ui: &mut Ui, buttons: &[Button], accent: Accent) -> Option<usize> {
     let mut pressed = None;
     ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
+    crate::paint::centered(ui, "footer", |ui| {
         for (index, item) in buttons.iter().enumerate() {
             if button(ui, item, accent) {
                 pressed = Some(index);
@@ -148,32 +143,50 @@ fn save(label: &str, command: Command, enabled: bool) -> Button {
 }
 
 pub fn has_form(place: Place) -> bool {
-    matches!(place, Place::Cloud | Place::Device)
+    matches!(place, Place::Cloud | Place::Schedule | Place::Storage)
 }
 
 pub fn settings(ui: &mut Ui, place: Place, drafts: &mut Drafts, store: &Store, accent: Accent, asks: &mut Vec<Ask>) {
-    ui.set_max_width(620.0);
     match place {
         Place::Cloud => cloud(ui, drafts, store, accent, asks),
-        Place::Device => {
-            automation(ui, drafts, store, accent, asks);
-            ui.add_space(14.0);
-            device(ui, drafts, store, accent, asks);
-        }
+        Place::Schedule => automation(ui, drafts, store, accent, asks),
+        Place::Storage => device(ui, drafts, store, accent, asks),
         _ => {}
     }
+}
+
+/// Two fields side by side, or below each other where that is too narrow.
+fn pair<T>(ui: &mut Ui, first: impl FnOnce(&mut Ui, &mut T), second: impl FnOnce(&mut Ui, &mut T), form: &mut T) {
+    if ui.available_width() < 300.0 {
+        first(ui, form);
+        second(ui, form);
+        return;
+    }
+    ui.columns_const(|[left, right]| {
+        first(left, form);
+        second(right, form);
+    });
 }
 
 fn cloud(ui: &mut Ui, drafts: &mut Drafts, store: &Store, accent: Accent, asks: &mut Vec<Ask>) {
     let draft = Draft::follow(&mut drafts.r2, r2_form(&store.status));
     let form = &mut draft.edited;
-    heading(ui, "Connection");
-    input(ui, "Account ID", &mut form.account_id, "");
-    input(ui, "Bucket", &mut form.bucket, "");
-    input(ui, "Access key ID", &mut form.access_key_id, "");
-    let label = label(ui, "Secret access key");
-    ui.add(TextEdit::singleline(&mut form.secret).password(true).desired_width(f32::INFINITY).margin(vec2(9.0, 7.0)))
-        .labelled_by(label.id);
+    pair(
+        ui,
+        |ui, form| drop(input(ui, "Account ID", &mut form.account_id, "")),
+        |ui, form| drop(input(ui, "Bucket", &mut form.bucket, "")),
+        form,
+    );
+    pair(
+        ui,
+        |ui, form| drop(input(ui, "Access key ID", &mut form.access_key_id, "")),
+        |ui, form| {
+            let label = label(ui, "Secret access key");
+            let secret = TextEdit::singleline(&mut form.secret).password(true);
+            ui.add(secret.desired_width(f32::INFINITY).margin(vec2(9.0, 7.0))).labelled_by(label.id);
+        },
+        form,
+    );
     help(ui, "Kept in your operating system's credential vault, never in SaveKnot's own files.");
     input(ui, "Folder in the bucket", &mut form.prefix, "saveknot");
     let connecting = store.any_job(|command| matches!(command, Command::ConnectR2(_)));
@@ -191,7 +204,6 @@ fn automation(ui: &mut Ui, drafts: &mut Drafts, store: &Store, accent: Accent, a
     let draft = Draft::follow(&mut drafts.automation, store.status.automation.clone());
     let changed = draft.changed();
     let form = &mut draft.edited;
-    heading(ui, "Schedule");
     switch(
         ui,
         &mut form.periodic_sync_enabled,
@@ -232,7 +244,6 @@ fn device(ui: &mut Ui, drafts: &mut Drafts, store: &Store, accent: Accent, asks:
     let changed = draft.changed();
     let rescan = lines(&draft.edited.custom_manifests) != lines(&draft.saved.custom_manifests);
     let form = &mut draft.edited;
-    heading(ui, "Storage");
     input(ui, "Local backup folder", &mut form.backup_dir, "");
     browse(ui, store, FolderFor::Backups, accent, asks);
     number(ui, "backups kept per game", &mut form.keep, 1..=10_000, "");
@@ -394,15 +405,16 @@ pub fn dialog(
             title(ui, "Getting around");
             egui::Grid::new("keys").num_columns(2).spacing(vec2(20.0, 8.0)).show(ui, |ui| {
                 for (keys, meaning) in [
-                    ("Scroll or pinch", "Zoom in and out, through every level"),
-                    ("Click", "Open a card"),
-                    ("Drag", "Move around while zoomed in"),
-                    ("Arrow keys", "Move between cards"),
-                    ("Enter", "Open the selected card"),
-                    ("Esc", "Go back out one level"),
-                    ("/", "Search"),
-                    ("V", "Change the arrangement"),
-                    ("S", "Change the order of games"),
+                    ("Scroll or pinch", "Zoom in and out, as deep as a single file"),
+                    ("Click", "Fly to something"),
+                    ("Drag", "Turn the orbits, or move around while zoomed in"),
+                    ("Arrow keys", "Choose something in orbit"),
+                    ("Enter", "Fly to what is chosen"),
+                    ("Page up, down", "Go to the next one on the same orbit"),
+                    ("Esc", "Go back out"),
+                    ("/", "Search games"),
+                    ("S", "Change which games are closest"),
+                    ("Space", "Stop or start the orbits"),
                 ] {
                     ui.label(RichText::new(keys).font(theme::mono(12.5)).color(accent.color()));
                     ui.label(RichText::new(meaning).color(theme::TEXT_SOFT));

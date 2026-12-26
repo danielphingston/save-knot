@@ -84,6 +84,26 @@ pub fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
     from.lerp_to_gamma(to, t.clamp(0.0, 1.0))
 }
 
+/// Two colors for a game without a picture. The same game always gets the same
+/// ones, light enough to tell apart and dark enough for white letters.
+pub fn game_colors(id: &str) -> (Color32, Color32) {
+    const PAIRS: [(u32, u32); 9] = [
+        (0x2F_6F_DE, 0x14_2A_6B),
+        (0x7A_4D_E0, 0x2E_1A_70),
+        (0xC2_3F_8E, 0x55_16_4A),
+        (0xC9_4F_3D, 0x5A_1C_22),
+        (0xB8_74_1C, 0x55_2F_0E),
+        (0x4C_8C_2E, 0x1B_40_1F),
+        (0x16_8C_73, 0x0A_3D_3E),
+        (0x1E_84_AB, 0x0D_37_58),
+        (0x6A_74_8F, 0x27_2D_40),
+    ];
+    let hash = id.bytes().fold(0x811C_9DC5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    let (light, dark) = PAIRS[(hash >> 7) as usize % PAIRS.len()];
+    let color = |value: u32| Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8);
+    (color(light), color(dark))
+}
+
 pub fn body(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
@@ -187,6 +207,15 @@ mod tests {
                 let contrast = (luminance(text) + 0.05) / (luminance(surface) + 0.05);
                 assert!(contrast >= 4.5, "{text:?} on {surface:?}: {contrast}");
             }
+        }
+    }
+
+    #[test]
+    fn letters_on_a_game_color_are_readable() {
+        for id in 0..200 {
+            let (light, _) = game_colors(&id.to_string());
+            let contrast = 1.05 / (luminance(light) + 0.05);
+            assert!(contrast >= 3.0, "{light:?}: {contrast}");
         }
     }
 
