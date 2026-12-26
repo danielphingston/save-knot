@@ -16,12 +16,12 @@ use crate::tree::{self, Node, Place};
 const NARROW: f32 = 760.0;
 
 fn small(text: &str, color: egui::Color32) -> egui::RichText {
-    egui::RichText::new(text).size(12.0).color(color)
+    egui::RichText::new(text).size(12.5).color(color)
 }
 
 /// Darkens the edge of the window, so text stays readable over the orbits.
 fn shade(ui: &Ui, bar: Rect, up: bool) {
-    let solid = theme::BACKGROUND.gamma_multiply(0.94);
+    let solid = theme::BACKGROUND.gamma_multiply(0.7);
     let clear = egui::Color32::TRANSPARENT;
     let (top, bottom) = if up { (solid, clear) } else { (clear, solid) };
     let area = if up { Rect::from_min_max(bar.min, bar.max + vec2(0.0, 12.0)) } else { bar };
@@ -49,10 +49,10 @@ impl App {
         let wide = bar.width() >= NARROW;
         self.search(ui, if wide { 220.0 } else { 118.0 });
         if *self.camera.focus() == Node::Home && wide {
-            let text = format!("Sort: {}", self.systems.sort.label());
+            let text = self.systems.sort.closest();
             let text = egui::RichText::new(text).size(12.5).color(theme::TEXT_SOFT);
             let button = ui.add(egui::Button::new(text).frame(false));
-            if button.on_hover_text("Which games are closest to the center (S)").clicked() {
+            if button.on_hover_text("Changes which games are closest to the center (S)").clicked() {
                 self.systems.sort = self.systems.sort.next();
             }
         }
@@ -264,7 +264,7 @@ impl App {
                     egui::Frame::new()
                         .fill(theme::RAISED)
                         .stroke(Stroke::new(1.0, mix(theme::LINE_STRONG, color, 0.6)))
-                        .corner_radius(9.0)
+                        .corner_radius(12.0)
                         .inner_margin(egui::Margin::symmetric(14, 10))
                         .show(ui, |ui| {
                             ui.set_max_width((stage.width() - 60.0).min(380.0));

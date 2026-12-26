@@ -120,6 +120,8 @@ pub struct Store {
     pub files: HashMap<(String, String), FileList>,
     pub covers: HashMap<String, TextureHandle>,
     pub art: HashMap<String, TextureHandle>,
+    /// The light each cover gives off.
+    lights: HashMap<String, egui::Color32>,
     /// Games something just happened to, and when.
     pub news: Vec<(String, f64)>,
     pub catalog: HashMap<String, Vec<crate::model::CatalogChoice>>,
@@ -188,6 +190,11 @@ impl Store {
                 format!("Game {}", &id[start..])
             }
         }
+    }
+
+    /// The color a game is known by: from its cover, or its own.
+    pub fn light(&self, id: &str) -> egui::Color32 {
+        self.lights.get(id).copied().unwrap_or_else(|| crate::theme::game_colors(id).0)
     }
 
     pub fn backup(&self, game: &str, id: &str) -> Option<&BackupSummary> {
@@ -408,6 +415,12 @@ impl Store {
         }
         let soon = now + EVENT_DELAY;
         match event.kind.as_str() {
+            // Played, or its saves changed. The list holds the new time.
+            "game.active" => {
+                self.outdate(&Key::Games, soon);
+                self.report(&event.game_id, now);
+                return;
+            }
             // Nothing changed except the time of the last sync.
             "sync.unchanged" => {
                 self.outdate(&Key::Status, soon);
@@ -434,18 +447,25 @@ impl Store {
         if !event.game_id.is_empty() {
             self.outdate_game(&event.game_id, soon);
             if matches!(event.kind.as_str(), "snapshot.completed" | "upload.completed" | "restore.completed") {
-                self.news.retain(|(game, _)| *game != event.game_id);
-                self.news.push((event.game_id.clone(), now));
-                let old = self.news.len().saturating_sub(KEEP_NEWS);
-                self.news.drain(..old);
+                self.report(&event.game_id, now);
             }
         }
         self.activity_changed = true;
     }
 
+    fn report(&mut self, game: &str, now: f64) {
+        self.news.retain(|(known, _)| known != game);
+        self.news.push((game.to_owned(), now));
+        let old = self.news.len().saturating_sub(KEEP_NEWS);
+        self.news.drain(..old);
+    }
+
     fn accept(&mut self, key: &Key, payload: Payload, ctx: &egui::Context) -> Result<(), Failure> {
         let bytes = match (key, payload) {
             (Key::Cover(game) | Key::Art(game), Payload::Picture(picture)) => {
+                if let Some(light) = crate::theme::light_of(&picture) {
+                    self.lights.insert(game.clone(), light);
+                }
                 let texture = ctx.load_texture(format!("{key:?}"), picture, egui::TextureOptions::LINEAR);
                 let shelf = if matches!(key, Key::Art(_)) { &mut self.art } else { &mut self.covers };
                 shelf.insert(game.clone(), texture);
@@ -751,6 +771,25 @@ mod tests {
             bench.frame(&[backups("a")], true);
         }
         assert_eq!(bench.fake.sent.len(), 2);
+    }
+
+    #[test]
+    fn playing_a_game_only_refreshes_the_list() {
+        let mut bench = Bench::new();
+        let shown = [Key::Games, backups("a")];
+        bench.frame(&shown, true);
+        for (id, _) in bench.fake.open() {
+            bench.fake.answer(id, 200, "[]");
+        }
+        bench.frame(&shown, true);
+        bench.fake.signals.push(Signal::Message(r#"{"type":"game.active","gameId":"a"}"#.to_owned()));
+        for _ in 0..300 {
+            bench.frame(&shown, true);
+        }
+        let paths: Vec<&str> = bench.fake.sent.iter().skip(2).map(|(_, request)| request.path.as_str()).collect();
+        assert_eq!(paths, ["/api/games"]);
+        assert_eq!(bench.store.news.len(), 1);
+        assert!(!bench.store.activity_changed, "playing is not an entry in Activity");
     }
 
     #[test]

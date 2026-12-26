@@ -28,7 +28,7 @@ The fraction counts octaves of size, so each turn of the wheel enlarges by the s
 | `universe` | Draws orbits, bodies, and their labels |
 | `page` | What is written inside a body |
 | `bars` | Path, search, status, dialogs, messages |
-| `library` | Search, order, health, and folders inside backups |
+| `library` | Search, order, ages, health, and folders inside backups |
 | `describe` | The words, faces, and buttons of every body and page |
 | `store` | A copy of the daemon's data, and when to ask for more |
 | `command` | Every change a person can make, as API calls |
@@ -49,4 +49,4 @@ Only `browser` needs WebAssembly. Everything else builds natively, and `app_test
 
 ## Licenses
 
-Space Grotesk and IBM Plex Mono are under the SIL Open Font License; see `app/assets/fonts/`.
+Geist and Geist Mono are under the SIL Open Font License; see `app/assets/fonts/`.

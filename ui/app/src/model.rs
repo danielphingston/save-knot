@@ -28,11 +28,28 @@ pub struct Game {
     pub sync_enabled: bool,
     pub last_change: Option<String>,
     pub last_backup: Option<String>,
+    pub last_played: Option<String>,
     pub snapshot_count: u32,
     pub stored_size: u64,
     pub pending_snapshot_count: u32,
     pub source_count: u32,
     pub available_sources: u32,
+}
+
+impl Game {
+    /// When it was last played, as far as anyone can tell: when Steam last ran
+    /// it, or when its saves last changed.
+    pub fn active_at(&self) -> Option<i64> {
+        self.played_at().max(self.changed_at())
+    }
+
+    pub fn played_at(&self) -> Option<i64> {
+        crate::format::time_of(self.last_played.as_deref())
+    }
+
+    pub fn changed_at(&self) -> Option<i64> {
+        crate::format::time_of(self.last_change.as_deref()).or(crate::format::time_of(self.last_backup.as_deref()))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

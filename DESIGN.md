@@ -3,26 +3,27 @@ version: alpha
 name: SaveKnot
 description: A local-first game save monitor where games and settings orbit a center you can zoom into.
 colors:
-  primary: "#38e8ff"
-  background: "#05080e"
-  surface: "#0b1018"
-  raised: "#101824"
-  line: "#1b2636"
-  line-strong: "#32435a"
-  text: "#eef4fb"
-  text-soft: "#aebed0"
-  text-faint: "#8091a7"
-  good: "#52d69a"
-  warn: "#ffb84d"
-  bad: "#ff6b60"
+  primary: "#96aaff"
+  background: "#0d0d13"
+  surface: "#16161f"
+  raised: "#21212d"
+  line: "#2c2c3b"
+  line-strong: "#4a4a61"
+  text: "#f7f6fc"
+  text-soft: "#cdcadc"
+  text-faint: "#a09cb6"
+  good: "#5ee6ac"
+  warn: "#ffc466"
+  bad: "#ff7c8a"
 typography:
   sans:
-    fontFamily: "Space Grotesk"
+    fontFamily: "Geist"
   mono:
-    fontFamily: "IBM Plex Mono"
+    fontFamily: "Geist Mono"
 rounded:
-  control: "4px"
-  dialog: "6px"
+  control: "7px"
+  button: "15px"
+  dialog: "18px"
 ---
 
 # SaveKnot Design System
@@ -31,7 +32,7 @@ rounded:
 
 ### Creative North Star
 
-A small universe of your games. The library sits in the middle, settings circle it, and every game has its place on the orbits around them. Scrolling flies toward whatever is under the pointer, and it says more about itself the closer it gets: a picture, a name, a status, facts, buttons, and then its own backups in orbit. Near-black space, hairline orbits, and a single live accent keep attention on the games.
+A small universe of your games. The library sits in the middle, settings circle it, and every game has its place on the orbits around them. Scrolling flies toward whatever is under the pointer, and it says more about itself the closer it gets: a picture, a name, a status, facts, buttons, and then its own backups in orbit. Dark glass, soft light, and color that comes from the games themselves keep attention on them.
 
 The unbroken zoom follows [Continuous UI](https://github.com/chuanqisun/continuous-ui) by Sun Chuanqi.
 
@@ -46,15 +47,21 @@ The unbroken zoom follows [Continuous UI](https://github.com/chuanqisun/continuo
 
 ## Colors
 
-The background is `#05080e` with two faint clouds of color far behind everything. Discs shade from `#101824` to `#0b1018`. Lines and orbits are `#1b2636`, or `#32435a` when they need to be seen. The accent marks the main action, focus, and things waiting to happen. Cyan (`#38e8ff`) is the default; Lime (`#c8f55c`), Violet (`#b29cff`), and Coral (`#ff8f76`) are choices. Green means fine, amber needs attention, red failed or destroys. Those three keep their meaning under every accent, and always come with words. A game without a picture gets its initials on one of nine color pairs, always the same one.
+The background is `#0d0d13`, lit from two corners by the accent. An accent is a pair of colors: one leads as lines, focus, and things waiting to happen, the other only appears as light. Aurora (`#96aaff` with `#ff5882`) is the default; Sunset (`#ffa670`), Lagoon (`#62d0ff`), and Meadow (`#92e28a`) are choices. Each has a deeper version for the center and the main button, dark enough for white text.
+
+Games bring the rest of the color. A game's trail, its glow, and the glass of its page take the strongest hue of its cover. A game without a picture gets its initials on one of nine color pairs, always the same one.
+
+Color on the edge of a body always means something, so a healthy game has none. Amber needs attention, the accent waits to upload, red failed or destroys. Those keep their meaning under every accent, and always come with words.
 
 ## Typography
 
-Space Grotesk for names and sentences, bold for titles. IBM Plex Mono for times, sizes, counts, and paths, so figures line up. Text keeps its size while bodies grow; growing bodies show more text, not larger text.
+Geist for everything people read, semibold for titles, facts included. Geist Mono only for paths and keys. Text keeps its size while bodies grow; growing bodies show more text, not larger text.
 
 ## Orbits
 
-The library is the center. Seven settings share the first orbit. Games fill the orbits after that, the most recent closest in; Sort changes what closest means. Orbits are ellipses that take the shape of the window.
+The library is the center. Games orbit it, and seven settings share the rim. Orbits are ellipses that take the shape of the window.
+
+The closer a game is, the more recently it was played. This week, this month, and earlier each have orbits of their own, on glass that gets lighter toward the center, with their names on the borders between them. Bodies get smaller on every orbit outward. Games active in the last day pull a trail in the color of their cover, longer the more recent it was. When one becomes active, it glides to the inner orbit in about two seconds, slow enough to follow. The control next to search changes what closest means; other orders have no ages.
 
 Any number of games has to fit without scrolling:
 
@@ -73,7 +80,7 @@ Around a game are its save locations, its skipped files, and its backups, newest
 | Under 2.6 | A speck in the game's color |
 | 9 | Its picture |
 | 14, with room around it | Its name |
-| More room | Status, last backup, size, and cloud state, one line at a time |
+| More room | When it was played or what it needs, last backup, size, and cloud state, one line at a time |
 | 30% of a page | Its own orbits |
 | 40% of a page | Its page inside the disc, one row at a time as each fits |
 | Filling the view | Working buttons |
@@ -85,11 +92,11 @@ A 46 point strip on top holds the path so far and search. A 30 point strip below
 
 ## Components
 
-- **Bodies** are discs with a rim in the color of their status. The rim around a game also shows how much of its history is in R2. An exclamation mark flags a game without save files.
+- **Bodies** are discs with a thin edge that catches the light. A ring outside it appears when a game needs something, and shows how much of its history is in R2 while the rest waits. An exclamation mark flags a game without save files.
 - **Under the pointer** a body swells, the orbits hold still, and everything known about it appears beside it.
 - **The center** shows the number of games and the connection. A sync fills the ring around it, and dots travel to Cloudflare R2 while backups upload.
-- **News:** a wave leaves a game that was just backed up, uploaded, or restored.
-- **Buttons:** solid accent for the one main action, outlined for the rest, red text for anything destructive.
+- **News:** a wave leaves a game that was just played, backed up, uploaded, or restored.
+- **Buttons:** round at the ends, solid for the one main action, outlined for the rest, red text for anything destructive.
 - **Dialogs** state the consequence in a sentence and repeat the action on the button.
 - **Messages** appear at the bottom right and stay longer when something failed.
 

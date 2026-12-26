@@ -157,6 +157,10 @@ pub fn relative(clock: &dyn Clock, value: Option<&str>) -> String {
     let Some(ms) = time_of(value) else {
         return "never".to_owned();
     };
+    ago(clock, ms)
+}
+
+pub fn ago(clock: &dyn Clock, ms: i64) -> String {
     let age = clock.now_ms() - ms;
     let unit = |amount: i64, name: &str| format!("{amount} {name}{} ago", if amount == 1 { "" } else { "s" });
     match age {

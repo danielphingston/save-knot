@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,14 +23,19 @@ import (
 
 var (
 	vdfPairPattern = regexp.MustCompile(`^\s*"([^"]+)"\s+"(.*)"\s*$`)
-	manifestFields = regexp.MustCompile(`(?m)^\s*"(appid|name|installdir)"\s+"([^"]*)"`)
+	manifestFields = regexp.MustCompile(`(?m)^\s*"(appid|name|installdir|LastPlayed)"\s+"([^"]*)"`)
 )
+
+// steamEpoch is before Steam existed. Earlier play times stand for "unknown".
+const steamEpoch = 1_000_000_000
 
 type SteamGame struct {
 	AppID      string
 	Name       string
 	InstallDir string
 	Library    string
+	// LastPlayed is zero when Steam has not recorded one.
+	LastPlayed time.Time
 	Roots      []string
 }
 
@@ -201,7 +207,11 @@ func parseAppManifest(path string) (SteamGame, error) {
 	if values["appid"] == "" || values["installdir"] == "" {
 		return SteamGame{}, errors.New("steam app manifest is missing appid or installdir")
 	}
-	return SteamGame{AppID: values["appid"], Name: values["name"], InstallDir: values["installdir"]}, nil
+	game := SteamGame{AppID: values["appid"], Name: values["name"], InstallDir: values["installdir"]}
+	if seconds, err := strconv.ParseInt(values["LastPlayed"], 10, 64); err == nil && seconds > steamEpoch {
+		game.LastPlayed = time.Unix(seconds, 0).UTC()
+	}
+	return game, nil
 }
 
 func CatalogGame(installed SteamGame, definition catalog.Definition, now time.Time) (core.Game, []core.GamePath, error) {

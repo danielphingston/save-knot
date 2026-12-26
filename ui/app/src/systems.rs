@@ -6,13 +6,17 @@ use std::rc::Rc;
 use egui::{Vec2, vec2};
 
 use crate::camera::{Seat, lerp, smoothstep};
-use crate::library::{self, Filters, Sort, sorted_games};
-use crate::orbit::{Band, Ring, on, pack};
+use crate::library::{self, Age, Filters, Sort, sorted_games};
+use crate::orbit::{Band, EVEN, Ring, STEEP, on, pack};
 use crate::store::Store;
 use crate::tree::{Node, Place};
 
 /// How long bodies take to move to a new orbit.
 const GLIDE: f64 = 0.9;
+/// A game that was just played takes longer, so its way in can be seen.
+const RISE: f64 = 2.2;
+/// Ages are looked at again this often, in milliseconds.
+const AGING: i64 = 10 * crate::format::MINUTE;
 
 /// Where a body belongs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,11 +40,15 @@ pub struct System {
     pub rings: Vec<Ring>,
     /// How many of the first nodes pass the search and filters.
     pub lit: usize,
+    /// What the games on some orbits have in common, by the first ring of each.
+    pub marks: Vec<(usize, &'static str)>,
     spots: Vec<Spot>,
     index: HashMap<Node, usize>,
     center: f32,
     from: HashMap<Node, Was>,
     moved_at: f64,
+    /// Games that became active and are on their way in.
+    rising: Vec<Node>,
 }
 
 impl System {
@@ -66,7 +74,12 @@ impl System {
     }
 
     pub fn gliding(&self, now: f64) -> bool {
-        now - self.moved_at < GLIDE
+        now - self.moved_at < if self.rising.is_empty() { GLIDE } else { RISE }
+    }
+
+    /// Games on their way to an inner orbit.
+    pub fn rising(&self, now: f64) -> &[Node] {
+        if now - self.moved_at < RISE { &self.rising } else { &[] }
     }
 
     fn polar(&self, index: usize, spin: f64) -> Was {
@@ -80,7 +93,8 @@ impl System {
     pub fn seat(&self, index: usize, spin: f64, now: f64) -> Seat {
         let mut at = self.polar(index, spin);
         if self.gliding(now) {
-            let share = smoothstep(0.0, 1.0, ((now - self.moved_at) / GLIDE) as f32);
+            let time = if self.rising.contains(&self.nodes[index]) { RISE } else { GLIDE };
+            let share = smoothstep(0.0, 1.0, ((now - self.moved_at) / time) as f32);
             // New bodies come out of the center.
             let was = self.from.get(&self.nodes[index]).copied().unwrap_or(Was { axes: Vec2::ZERO, radius: 0.0, ..at });
             let turn =
@@ -113,7 +127,7 @@ fn reach(stage: Vec2) -> Vec2 {
 }
 
 /// What a node's bodies are and where they go.
-fn arrange(store: &Store, node: &Node, stage: Vec2, filters: &Filters, sort: Sort) -> System {
+fn arrange(store: &Store, node: &Node, stage: Vec2, filters: &Filters, sort: Sort, clock: i64) -> System {
     let mut system = System::default();
     let outer = reach(stage);
     let stretch = |radius: f32, share: f32| {
@@ -121,30 +135,49 @@ fn arrange(store: &Store, node: &Node, stage: Vec2, filters: &Filters, sort: Sor
         vec2(lerp(radius, outer.x, share), lerp(radius, outer.y, share)).min(outer)
     };
     if *node == Node::Home {
-        let center = (stage.min_elem() * 0.1).clamp(8.0, 86.0);
+        let center = (stage.min_elem() * 0.086).clamp(8.0, 76.0);
         system.center = center;
         system.index.insert(Node::Place(Place::Library), 0);
         system.nodes.push(Node::Place(Place::Library));
         system.spots.push(Spot { ring: None, index: 0 });
-        let size = (center * 0.56).min(44.0);
-        let ring = stretch(center, 0.0) + (outer - Vec2::splat(center)).max(Vec2::ZERO) * vec2(0.24, 0.2);
-        let ring = ring.max(Vec2::splat(center + size * 0.9)).min(outer);
-        system.add(Place::ORBIT.map(Node::Place), vec![Ring::new(ring, Place::ORBIT.len(), size / 2.0, size * 0.6)]);
-        let inner = (ring + Vec2::splat(size * 0.75)).min(outer - Vec2::splat(4.0));
+        // The settings have the rim to themselves, so games can be close.
+        let size = (center * 0.5).min(40.0);
+        let rim = (outer - Vec2::splat(size / 2.0)).max(Vec2::splat(center));
+        let settings = Ring { pace: crate::orbit::PACE * 0.3, ..Ring::new(rim, Place::ORBIT.len(), size / 2.0, 22.0) };
+        system.add(Place::ORBIT.map(Node::Place), vec![settings]);
+        let inner = (stretch(center, 0.03) + vec2(6.0, (center * 0.32).min(26.0))).min(rim - Vec2::splat(size));
+        // The names of the settings hang below them.
+        let outer = (rim - vec2(size * 0.75, size * 0.5 + 32.0)).max(inner + Vec2::splat(4.0));
         let connected = store.status.r2_configured;
         let sorted = sorted_games(&store.games, sort);
+        let searching = filters.active();
         let (found, others): (Vec<_>, Vec<_>) =
-            sorted.into_iter().partition(|game| !filters.active() || filters.matches(game, connected));
+            sorted.into_iter().partition(|game| !searching || filters.matches(game, connected));
+        // Recent games come closer than others, and every age has its orbits.
+        let ages = sort == Sort::Recent && !searching;
+        let groups: Vec<usize> = if ages {
+            Age::ALL.iter().map(|age| found.iter().filter(|game| Age::of(game, clock) == *age).count()).collect()
+        } else {
+            vec![found.len()]
+        };
         let nodes = |games: Vec<&crate::model::Game>| {
             games.into_iter().map(|game| Node::Game(game.id.clone())).collect::<Vec<_>>()
         };
-        let largest = (outer.min_elem() * 0.24).clamp(12.0, 92.0);
-        // Games that do not match wait as dust on the rim.
+        let largest = (outer.min_elem() * 0.26).clamp(12.0, 92.0);
+        // Games that do not match wait as dust near the rim.
         let edge = if others.is_empty() { outer } else { inner + (outer - inner) * 0.82 };
-        let rings = pack(found.len(), Band { inner, outer: edge }, largest);
+        let rings = pack(&groups, Band { inner, outer: edge }, largest, if ages { STEEP } else { EVEN });
+        if ages {
+            let first = |group: usize| rings.iter().position(|ring| ring.group == group).map(|ring| ring + 1);
+            system.marks = Age::ALL
+                .iter()
+                .enumerate()
+                .filter_map(|(group, age)| first(group).map(|ring| (ring, age.label())))
+                .collect();
+        }
         system.add(nodes(found), rings);
         system.lit = system.nodes.len();
-        let rings = pack(others.len(), Band { inner: edge, outer }, 14.0);
+        let rings = pack(&[others.len()], Band { inner: edge, outer }, 14.0, EVEN);
         system.add(nodes(others), rings);
         return system;
     }
@@ -182,7 +215,7 @@ fn arrange(store: &Store, node: &Node, stage: Vec2, filters: &Filters, sort: Sor
         Node::Place(Place::Ignored) => store.ignored.iter().map(|game| Node::Ignored(game.id.clone())).collect(),
         _ => Vec::new(),
     };
-    let rings = pack(nodes.len(), Band { inner, outer }, (body * 0.24).clamp(16.0, 52.0));
+    let rings = pack(&[nodes.len()], Band { inner, outer }, (body * 0.24).clamp(16.0, 52.0), EVEN);
     system.add(nodes, rings);
     system.lit = system.nodes.len();
     system
@@ -190,7 +223,7 @@ fn arrange(store: &Store, node: &Node, stage: Vec2, filters: &Filters, sort: Sor
 
 struct Held {
     system: Rc<System>,
-    key: (u64, Vec2, Filters, Sort),
+    key: (u64, Vec2, Filters, Sort, i64),
     used_at: f64,
 }
 
@@ -200,6 +233,8 @@ pub struct Systems {
     pub filters: Filters,
     /// Moves bodies to new places without a glide.
     pub instant: bool,
+    /// The time of day in milliseconds, for how long ago games were played.
+    pub clock: i64,
     held: HashMap<Node, Held>,
     spins: HashMap<Node, Spin>,
 }
@@ -213,19 +248,24 @@ struct Spin {
 impl Systems {
     pub fn get(&mut self, store: &Store, node: &Node, stage: Vec2, now: f64) -> Rc<System> {
         let filters = if *node == Node::Home { self.filters.clone() } else { Filters::default() };
-        let key = (store.revision, stage, filters, self.sort);
+        let aged = if *node == Node::Home { self.clock / AGING } else { 0 };
+        let key = (store.revision, stage, filters, self.sort, aged);
         if let Some(held) = self.held.get_mut(node) {
             held.used_at = now;
             if held.key == key {
                 return held.system.clone();
             }
         }
-        let mut next = arrange(store, node, stage, &key.2, self.sort);
+        let mut next = arrange(store, node, stage, &key.2, self.sort, self.clock);
         let spin = self.spin(node);
         next.moved_at = f64::NEG_INFINITY;
         if let Some(held) = self.held.get_mut(node) {
             let old = &held.system;
-            let same = old.nodes == next.nodes && old.rings.len() == next.rings.len() && old.lit == next.lit;
+            let counts = |system: &System| system.rings.iter().map(|ring| ring.count).collect::<Vec<_>>();
+            let same = old.nodes == next.nodes
+                && counts(old) == counts(&next)
+                && old.lit == next.lit
+                && old.marks == next.marks;
             if held.key.1 != stage || self.instant {
                 // A resized window or reduced motion moves bodies at once.
             } else if same {
@@ -233,6 +273,16 @@ impl Systems {
                 return old.clone();
             } else if old.nodes.len() > 1 {
                 next.moved_at = now;
+                if self.sort == Sort::Recent && held.key.2 == key.2 && held.key.3 == key.3 {
+                    let ring = |system: &System, node: &Node| system.spots[*system.index.get(node)?].ring;
+                    let inward = |node: &&Node| {
+                        matches!(node, Node::Game(_))
+                            && ring(old, node).is_some_and(|was| ring(&next, node) < Some(was))
+                    };
+                    // When many move at once, it is not about any one of them.
+                    let rising: Vec<Node> = next.nodes.iter().filter(inward).take(5).cloned().collect();
+                    next.rising = if rising.len() < 5 { rising } else { Vec::new() };
+                }
                 next.from = old
                     .nodes
                     .iter()
@@ -316,7 +366,7 @@ mod tests {
     fn everything_orbits_inside_the_window() {
         for stage in [STAGE, vec2(420.0, 740.0), vec2(900.0, 420.0), vec2(2560.0, 1300.0)] {
             for count in [0, 1, 22, 300, 2000] {
-                let system = arrange(&store(count), &Node::Home, stage, &Filters::default(), Sort::Name);
+                let system = arrange(&store(count), &Node::Home, stage, &Filters::default(), Sort::Name, 0);
                 assert_eq!(system.nodes.len(), count + 8);
                 for index in 0..system.nodes.len() {
                     let place = system.seat(index, 30.0, 100.0);
@@ -342,6 +392,37 @@ mod tests {
         // The glide starts exactly where the game was.
         assert!((radius(&found, 5.0) - radius(&all, 5.0)).abs() < 0.01);
         assert!(found.gliding(5.5) && !found.gliding(6.0));
+    }
+
+    #[test]
+    fn a_game_that_was_just_played_moves_to_the_innermost_orbit() {
+        let day = crate::format::DAY;
+        let clock = crate::format::parse_time("2026-12-26T12:00:00Z").unwrap();
+        let mut store = store(60);
+        for (index, game) in store.games.iter_mut().enumerate() {
+            let day = 25 - index as i64 / 4;
+            game.last_change = Some(format!("2026-12-{day:02}T10:00:00Z"));
+        }
+        let mut systems = Systems { clock, ..Systems::default() };
+        let before = systems.get(&store, &Node::Home, STAGE, 1.0);
+        assert_eq!(before.marks.iter().map(|(_, name)| *name).collect::<Vec<_>>(), ["This week", "This month"]);
+        let node = Node::Game("g59".to_owned());
+        let distance = |system: &System, now| system.seat(system.position(&node).unwrap(), 0.0, now).offset.length();
+        assert!(before.rising(9.0).is_empty(), "nothing is news at first");
+
+        store.games[59].last_played = Some("2026-12-26T11:59:00Z".to_owned());
+        store.revision += 1;
+        let after = systems.get(&store, &Node::Home, STAGE, 10.0);
+        assert_eq!(after.rising(10.5), std::slice::from_ref(&node));
+        assert_eq!(after.ring(after.position(&node).unwrap()), after.rings.get(1), "first ring after the settings");
+        assert!((distance(&after, 10.0) - distance(&before, 10.0)).abs() < 0.5, "starts where it was");
+        assert!(distance(&after, 20.0) < distance(&before, 10.0));
+        assert!(after.gliding(11.5) && !after.gliding(13.0));
+
+        // Ages move on although nothing happens.
+        systems.clock += 40 * day;
+        let later = systems.get(&store, &Node::Home, STAGE, 30.0);
+        assert_eq!(later.marks.iter().map(|(_, name)| *name).collect::<Vec<_>>(), ["Earlier"]);
     }
 
     #[test]

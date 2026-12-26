@@ -93,7 +93,7 @@ impl App {
                 heights.push(ui.cursor().top() - top);
             };
             part(ui, &mut |ui| {
-                let title = egui::RichText::new(&title).font(bold(23.0)).color(theme::TEXT);
+                let title = egui::RichText::new(&title).font(bold(26.0)).color(theme::TEXT);
                 ui.vertical_centered(|ui| ui.add(egui::Label::new(title).truncate()));
             });
             for (index, row) in rows.iter().enumerate() {
@@ -149,12 +149,12 @@ impl App {
     fn row(&mut self, ui: &mut Ui, row: &Row, index: usize, live: bool, time: f64) {
         let accent = self.accent;
         let paragraph = |ui: &mut Ui, text: &str, color: egui::Color32| {
-            let label = egui::Label::new(egui::RichText::new(text).size(13.0).color(color)).selectable(live).wrap();
+            let label = egui::Label::new(egui::RichText::new(text).size(13.5).color(color)).selectable(live).wrap();
             ui.vertical_centered(|ui| ui.add(label));
         };
         match row {
             Row::Kicker(value) => {
-                let text = egui::RichText::new(value).font(mono(11.5)).color(theme::TEXT_FAINT);
+                let text = egui::RichText::new(value).size(12.5).color(theme::TEXT_FAINT);
                 ui.vertical_centered(|ui| ui.add(egui::Label::new(text).truncate()));
             }
             Row::Status(tone, value) => centered(ui, index, |ui| paint::status(ui, *tone, value, accent)),
@@ -204,7 +204,9 @@ impl App {
             Row::Accents => centered(ui, index, |ui| {
                 for choice in Accent::ALL {
                     let label = egui::RichText::new(choice.label()).color(choice.color()).size(13.0);
-                    if ui.add(egui::Button::new(label).selected(choice == accent)).clicked() && live {
+                    if ui.add(egui::Button::new(label).selected(choice == accent).corner_radius(paint::PILL)).clicked()
+                        && live
+                    {
                         self.asks.push(Ask::Act(Act::Accent(choice)));
                     }
                 }
@@ -242,7 +244,9 @@ impl App {
             for (choice, name) in [(Choice::Yes, yes), (Choice::No, no)] {
                 let on = current == choice;
                 let color = if on { self.accent.color() } else { theme::TEXT_SOFT };
-                let chip = egui::Button::new(egui::RichText::new(name).size(12.5).color(color)).selected(on);
+                let chip = egui::Button::new(egui::RichText::new(name).size(12.5).color(color))
+                    .selected(on)
+                    .corner_radius(paint::PILL);
                 if ui.add(chip).clicked() && live {
                     let next = if on { Choice::Any } else { choice };
                     self.asks.push(Ask::Act(Act::Filter(filter, next)));
@@ -264,7 +268,7 @@ fn history(ui: &mut Ui, sizes: &[u64], accent: Accent) {
         let corner = Pos2::new(left + index as f32 * step, rect.bottom() - height.max(2.0));
         let bar = Rect::from_min_max(corner, Pos2::new(corner.x + (step - 3.0).max(1.0), rect.bottom()));
         let light = smoothstep(-0.4, 1.0, (index + 1) as f32 / sizes.len() as f32);
-        ui.painter().rect_filled(bar, 1.5, theme::mix(theme::LINE_STRONG, accent.color(), light * 0.85));
+        ui.painter().rect_filled(bar, 3.0, theme::mix(theme::LINE_STRONG, accent.color(), light * 0.9));
     }
     response.on_hover_text("New data stored by each backup, latest on the right");
     ui.add_space(4.0);

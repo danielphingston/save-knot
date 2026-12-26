@@ -225,12 +225,24 @@ pub fn health_tone(health: Health) -> Tone {
     }
 }
 
+/// When a game was last active, and how that is known.
+fn last_active(clock: &dyn Clock, game: &Game) -> Option<String> {
+    let at = game.active_at()?;
+    let what = if game.played_at() == Some(at) { "Played" } else { "Saved" };
+    Some(format!("{what} {}", format::ago(clock, at)))
+}
+
 fn game_card(store: &Store, clock: &dyn Clock, game: &Game) -> Card {
     let health = Health::of(game, store.status.r2_configured);
     let tone = health_tone(health);
     let status = match health {
         Health::NoSaves => format!("{} · open to fix", missing_saves(game)),
         _ => health.label().to_owned(),
+    };
+    // What a healthy game says about itself is when it was last played.
+    let status = match (health, last_active(clock, game)) {
+        (Health::Watching | Health::Manual, Some(active)) => active,
+        _ => status,
     };
     Card {
         title: game.display_name.clone(),
@@ -635,7 +647,7 @@ fn place_rows(store: &Store, clock: &dyn Clock, place: Place) -> Vec<Row> {
         Place::Schedule | Place::Storage => {}
         Place::Look => {
             rows.push(Row::Text("Kept in this browser only.".to_owned()));
-            rows.push(Row::Heading("Accent color".to_owned(), None));
+            rows.push(Row::Heading("Colors".to_owned(), None));
             rows.push(Row::Accents);
             rows.push(Row::Heading("Motion".to_owned(), None));
             rows.push(Row::Spin);
@@ -718,8 +730,11 @@ fn game_rows(store: &Store, clock: &dyn Clock, id: &str) -> Vec<Row> {
         let path = [tree::game(id), vec![Node::Locations(id.to_owned())]].concat();
         rows.push(Row::Buttons(vec![Button::new("Open save locations", Act::Go(path))]));
     }
+    if game.played_at().is_some() {
+        rows.push(fact("Last played on Steam", date_time(clock, game.last_played.as_deref())));
+    }
+    rows.push(fact("Saves last changed", date_time(clock, game.last_change.as_deref())));
     rows.push(fact("Last backup", date_time(clock, game.last_backup.as_deref())));
-    rows.push(fact("Last change", date_time(clock, game.last_change.as_deref())));
     rows.push(fact("Backups", format!("{} · {}", game.snapshot_count, bytes(game.stored_size))));
     if !game.notes.is_empty() {
         rows.push(Row::Text(game.notes.clone()));

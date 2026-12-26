@@ -59,6 +59,8 @@ type diagnosticsRepository interface {
 
 type gameStateRepository interface {
 	SetGameHidden(context.Context, string, bool) error
+	RecordSaveChange(context.Context, string, time.Time) (bool, error)
+	RecordSteamPlayed(context.Context, string, time.Time) (string, error)
 }
 
 type pendingRepository interface {
@@ -171,7 +173,7 @@ func (c *Coordinator) Start(ctx context.Context) {
 	c.lifecycleMu.Unlock()
 	go c.runAutomaticSync(syncCtx, done)
 	c.queuePendingAutomaticSync(ctx)
-	c.watcher.Start(syncCtx, c.automaticBackup)
+	c.watcher.Start(syncCtx, c.savesChanged, c.automaticBackup)
 	c.ReconcileWatches(ctx)
 	c.background.Add(1)
 	go func() {
@@ -264,6 +266,8 @@ func (c *Coordinator) run(ctx context.Context) {
 		slog.Error("startup R2 reconciliation failed", "error", err)
 		c.events.PublishContext(ctx, core.Event{Type: "storage.error", Message: err.Error()})
 	}
+	c.refreshPlayed(ctx)
+	c.refreshUnwatchedChanges(ctx)
 	catalogTicker := time.NewTicker(24 * time.Hour)
 	automationTicker := time.NewTicker(time.Minute)
 	lastSync := time.Now()
@@ -277,6 +281,7 @@ func (c *Coordinator) run(ctx context.Context) {
 		case <-catalogTicker.C:
 			c.refreshCatalog(ctx)
 		case now := <-automationTicker.C:
+			c.refreshPlayedForViewers(ctx)
 			automation := c.settings.Config().Automation
 			if automation.PeriodicSyncEnabled && now.Sub(lastSync) >= time.Duration(automation.SyncIntervalMinutes)*time.Minute {
 				lastSync = now
@@ -344,6 +349,7 @@ func (c *Coordinator) discover(ctx context.Context) {
 		return
 	}
 	matched, registered, matchedNames, unmatched := c.registerSteamGames(ctx, index, installed, now)
+	c.recordSteamPlayed(ctx, installed)
 	cfg := c.settings.Config()
 	epicInstalled, epicErr := discovery.DiscoverEpic(ctx, cfg.EpicManifests)
 	if epicErr != nil {
@@ -365,6 +371,7 @@ func (c *Coordinator) discover(ctx context.Context) {
 	}
 	c.setDiscoveryDiagnostics(ctx, core.DiscoveryDiagnostics{LastRun: &now, SteamRoots: roots, SteamInstalled: len(installed), EpicInstalled: len(epicInstalled), GOGInstalled: len(gogInstalled), CatalogMatched: matched, GamesRegistered: registered, LocalSaveGames: localFound, DeepScanMillis: deepMillis, Unmatched: unmatched})
 	slog.Info("game discovery completed", "catalog_games", count, "steam_roots", len(roots), "steam_installed", len(installed), "epic_installed", len(epicInstalled), "gog_installed", len(gogInstalled), "catalog_matched", matched, "local_save_games", localFound, "registered", registered, "unmatched", len(unmatched), "deep_scan_ms", deepMillis)
+	c.refreshUnwatchedChanges(ctx)
 	c.ReconcileWatches(ctx)
 }
 

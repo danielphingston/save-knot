@@ -1,41 +1,42 @@
-//! Colors, type and widget styles: a near-black instrument panel with hairlines
-//! and a single accent.
+//! Colors, type and widget styles: dark neutral glass, light from the games'
+//! own covers, and one two-tone accent.
 
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, vec2};
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(5, 8, 14);
-pub const SURFACE: Color32 = Color32::from_rgb(11, 16, 24);
-pub const RAISED: Color32 = Color32::from_rgb(16, 24, 36);
-pub const LINE: Color32 = Color32::from_rgb(27, 38, 54);
-pub const LINE_STRONG: Color32 = Color32::from_rgb(50, 67, 90);
-pub const TEXT: Color32 = Color32::from_rgb(238, 244, 251);
-pub const TEXT_SOFT: Color32 = Color32::from_rgb(174, 190, 208);
+pub const BACKGROUND: Color32 = Color32::from_rgb(13, 13, 19);
+pub const SURFACE: Color32 = Color32::from_rgb(22, 22, 31);
+pub const RAISED: Color32 = Color32::from_rgb(33, 33, 45);
+pub const LINE: Color32 = Color32::from_rgb(44, 44, 59);
+pub const LINE_STRONG: Color32 = Color32::from_rgb(74, 74, 97);
+pub const TEXT: Color32 = Color32::from_rgb(247, 246, 252);
+pub const TEXT_SOFT: Color32 = Color32::from_rgb(205, 202, 220);
 /// The faintest text still has 4.5:1 contrast on every surface above.
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(128, 145, 167);
-pub const GOOD: Color32 = Color32::from_rgb(82, 214, 154);
-pub const WARN: Color32 = Color32::from_rgb(255, 184, 77);
-pub const BAD: Color32 = Color32::from_rgb(255, 107, 96);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(160, 156, 182);
+pub const GOOD: Color32 = Color32::from_rgb(94, 230, 172);
+pub const WARN: Color32 = Color32::from_rgb(255, 196, 102);
+pub const BAD: Color32 = Color32::from_rgb(255, 124, 138);
 
+/// A pair of colors that belong together. The first one leads.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Accent {
     #[default]
-    Cyan,
-    Lime,
-    Violet,
-    Coral,
+    Aurora,
+    Sunset,
+    Lagoon,
+    Meadow,
 }
 
 impl Accent {
-    pub const ALL: [Self; 4] = [Self::Cyan, Self::Lime, Self::Violet, Self::Coral];
+    pub const ALL: [Self; 4] = [Self::Aurora, Self::Sunset, Self::Lagoon, Self::Meadow];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Cyan => "Cyan",
-            Self::Lime => "Lime",
-            Self::Violet => "Violet",
-            Self::Coral => "Coral",
+            Self::Aurora => "Aurora",
+            Self::Sunset => "Sunset",
+            Self::Lagoon => "Lagoon",
+            Self::Meadow => "Meadow",
         }
     }
 
@@ -47,12 +48,33 @@ impl Accent {
         Self::ALL.into_iter().find(|accent| accent.key() == value)
     }
 
+    /// For lines, focus and text on dark surfaces.
     pub fn color(self) -> Color32 {
         match self {
-            Self::Cyan => Color32::from_rgb(56, 232, 255),
-            Self::Lime => Color32::from_rgb(200, 245, 92),
-            Self::Violet => Color32::from_rgb(178, 156, 255),
-            Self::Coral => Color32::from_rgb(255, 143, 118),
+            Self::Aurora => Color32::from_rgb(150, 170, 255),
+            Self::Sunset => Color32::from_rgb(255, 166, 112),
+            Self::Lagoon => Color32::from_rgb(98, 208, 255),
+            Self::Meadow => Color32::from_rgb(146, 226, 138),
+        }
+    }
+
+    /// The other half of the pair, as light behind things.
+    pub fn second(self) -> Color32 {
+        match self {
+            Self::Aurora => Color32::from_rgb(255, 88, 130),
+            Self::Sunset => Color32::from_rgb(255, 74, 120),
+            Self::Lagoon => Color32::from_rgb(64, 224, 190),
+            Self::Meadow => Color32::from_rgb(52, 190, 200),
+        }
+    }
+
+    /// Both halves, dark enough to carry white text.
+    pub fn deep(self) -> (Color32, Color32) {
+        match self {
+            Self::Aurora => (Color32::from_rgb(66, 88, 244), Color32::from_rgb(216, 44, 98)),
+            Self::Sunset => (Color32::from_rgb(196, 78, 20), Color32::from_rgb(200, 40, 92)),
+            Self::Lagoon => (Color32::from_rgb(20, 108, 208), Color32::from_rgb(8, 124, 112)),
+            Self::Meadow => (Color32::from_rgb(28, 128, 70), Color32::from_rgb(16, 116, 130)),
         }
     }
 }
@@ -85,23 +107,48 @@ pub fn mix(from: Color32, to: Color32, t: f32) -> Color32 {
 }
 
 /// Two colors for a game without a picture. The same game always gets the same
-/// ones, light enough to tell apart and dark enough for white letters.
+/// ones, bright enough to tell apart and dark enough for white letters.
 pub fn game_colors(id: &str) -> (Color32, Color32) {
     const PAIRS: [(u32, u32); 9] = [
-        (0x2F_6F_DE, 0x14_2A_6B),
-        (0x7A_4D_E0, 0x2E_1A_70),
-        (0xC2_3F_8E, 0x55_16_4A),
-        (0xC9_4F_3D, 0x5A_1C_22),
-        (0xB8_74_1C, 0x55_2F_0E),
-        (0x4C_8C_2E, 0x1B_40_1F),
-        (0x16_8C_73, 0x0A_3D_3E),
-        (0x1E_84_AB, 0x0D_37_58),
-        (0x6A_74_8F, 0x27_2D_40),
+        (0x4C_7D_FF, 0x5B_35_D6),
+        (0x9A_5C_FF, 0x5A_2A_C9),
+        (0xF0_4F_9C, 0xA0_24_96),
+        (0xF4_62_4C, 0xB8_24_62),
+        (0xD9_7A_12, 0xC2_3C_2A),
+        (0x3F_A3_4A, 0x12_75_6A),
+        (0x12_9E_8C, 0x12_5E_A8),
+        (0x1B_8F_D6, 0x3A_4B_D0),
+        (0x7A_7F_A6, 0x4A_46_78),
     ];
     let hash = id.bytes().fold(0x811C_9DC5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
     let (light, dark) = PAIRS[(hash >> 7) as usize % PAIRS.len()];
     let color = |value: u32| Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8);
     (color(light), color(dark))
+}
+
+/// The color a picture gives off: its strongest hue, bright enough to be light.
+pub fn light_of(picture: &egui::ColorImage) -> Option<Color32> {
+    const HUES: usize = 12;
+    // Red, green, blue and how vivid, for every range of hues. Mixing all of a
+    // picture would only make mud.
+    let mut hues = [[0.0_f32; 4]; HUES];
+    for pixel in picture.pixels().iter().step_by((picture.pixels().len() / 1500).max(1)) {
+        let channels = [pixel.r(), pixel.g(), pixel.b()].map(f32::from);
+        let color = egui::ecolor::Hsva::from(*pixel);
+        let vivid = (color.s * color.v).powi(2) + 0.0005;
+        let sums = &mut hues[(color.h * HUES as f32) as usize % HUES];
+        for (sum, value) in sums.iter_mut().zip([channels[0], channels[1], channels[2], 1.0]) {
+            *sum += value * vivid;
+        }
+    }
+    let [r, g, b, weight] = hues.into_iter().max_by(|a, b| a[3].total_cmp(&b[3]))?;
+    let mean = [r, g, b].map(|sum| sum / weight.max(1e-6));
+    let high = mean.into_iter().fold(0.0, f32::max);
+    if high < 8.0 {
+        return None;
+    }
+    let [r, g, b] = mean.map(|channel| (channel * 230.0 / high) as u8);
+    Some(Color32::from_rgb(r, g, b))
 }
 
 pub fn body(size: f32) -> FontId {
@@ -119,9 +166,9 @@ pub fn mono(size: f32) -> FontId {
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
     for (name, data) in [
-        ("sans", &include_bytes!("../assets/fonts/SpaceGrotesk-Medium.ttf")[..]),
-        ("bold", &include_bytes!("../assets/fonts/SpaceGrotesk-Bold.ttf")[..]),
-        ("mono", &include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf")[..]),
+        ("sans", &include_bytes!("../assets/fonts/Geist-Medium.ttf")[..]),
+        ("bold", &include_bytes!("../assets/fonts/Geist-SemiBold.ttf")[..]),
+        ("mono", &include_bytes!("../assets/fonts/GeistMono-Regular.ttf")[..]),
     ] {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(data)));
     }
@@ -138,7 +185,7 @@ pub fn apply(ctx: &egui::Context, accent: Accent) {
     let color = accent.color();
     let mut style = egui::Style { visuals: egui::Visuals::dark(), ..egui::Style::default() };
     style.text_styles = [
-        (TextStyle::Small, body(12.0)),
+        (TextStyle::Small, body(12.5)),
         (TextStyle::Body, body(14.0)),
         (TextStyle::Button, body(13.5)),
         (TextStyle::Heading, bold(20.0)),
@@ -147,7 +194,7 @@ pub fn apply(ctx: &egui::Context, accent: Accent) {
     .into();
     style.interaction.selectable_labels = false;
     style.spacing.item_spacing = vec2(8.0, 7.0);
-    style.spacing.button_padding = vec2(12.0, 6.0);
+    style.spacing.button_padding = vec2(14.0, 6.0);
     style.spacing.interact_size = vec2(40.0, 30.0);
     style.spacing.icon_width = 18.0;
     style.spacing.scroll = egui::style::ScrollStyle::thin();
@@ -157,9 +204,9 @@ pub fn apply(ctx: &egui::Context, accent: Accent) {
     visuals.panel_fill = BACKGROUND;
     visuals.window_fill = SURFACE;
     visuals.window_stroke = Stroke::new(1.0, LINE_STRONG);
-    visuals.window_corner_radius = CornerRadius::same(6);
-    visuals.menu_corner_radius = CornerRadius::same(5);
-    visuals.extreme_bg_color = Color32::from_rgb(4, 6, 10);
+    visuals.window_corner_radius = CornerRadius::same(18);
+    visuals.menu_corner_radius = CornerRadius::same(10);
+    visuals.extreme_bg_color = Color32::from_rgb(9, 8, 15);
     visuals.faint_bg_color = SURFACE;
     visuals.selection.bg_fill = mix(BACKGROUND, color, 0.34);
     visuals.selection.stroke = Stroke::new(1.0, color);
@@ -167,7 +214,7 @@ pub fn apply(ctx: &egui::Context, accent: Accent) {
     visuals.warn_fg_color = WARN;
     visuals.error_fg_color = BAD;
     visuals.text_cursor.stroke = Stroke::new(1.5, color);
-    let radius = CornerRadius::same(4);
+    let radius = CornerRadius::same(7);
     let widgets = &mut visuals.widgets;
     for (state, fill, line, text) in [
         (&mut widgets.noninteractive, SURFACE, LINE, TEXT_SOFT),
@@ -211,6 +258,17 @@ mod tests {
     }
 
     #[test]
+    fn white_is_readable_on_every_button() {
+        for accent in Accent::ALL {
+            let (first, second) = accent.deep();
+            for t in [0.0, 0.5, 1.0] {
+                let contrast = 1.05 / (luminance(mix(first, second, t)) + 0.05);
+                assert!(contrast >= 4.5, "{accent:?} at {t}: {contrast}");
+            }
+        }
+    }
+
+    #[test]
     fn letters_on_a_game_color_are_readable() {
         for id in 0..200 {
             let (light, _) = game_colors(&id.to_string());
@@ -220,8 +278,19 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_gives_off_its_vivid_color() {
+        let mut pixels = vec![Color32::from_gray(30); 1600];
+        pixels[..400].fill(Color32::from_rgb(20, 40, 120));
+        let picture = egui::ColorImage::new([40, 40], pixels);
+        let light = light_of(&picture).unwrap();
+        assert!(light.b() > 200 && light.b() > light.r() * 3, "{light:?}");
+        assert_eq!(light_of(&egui::ColorImage::filled([4, 4], Color32::BLACK)), None);
+    }
+
+    #[test]
     fn unknown_accents_fall_back() {
-        assert_eq!(Accent::parse("violet"), Some(Accent::Violet));
-        assert_eq!(Accent::parse("unsafe").unwrap_or_default(), Accent::Cyan);
+        assert_eq!(Accent::parse("lagoon"), Some(Accent::Lagoon));
+        // Colors of older versions are gone.
+        assert_eq!(Accent::parse("cyan").unwrap_or_default(), Accent::Aurora);
     }
 }

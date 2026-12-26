@@ -349,6 +349,21 @@ type scannedFile struct {
 	modified time.Time
 }
 
+// NewestChange returns when the newest file below root was written, or zero.
+func NewestChange(root string) time.Time {
+	var newest time.Time
+	files, err := filesAt(root)
+	if err != nil {
+		return newest
+	}
+	for _, file := range files {
+		if file.modified.After(newest) {
+			newest = file.modified
+		}
+	}
+	return newest
+}
+
 func filesAt(root string) ([]scannedFile, error) {
 	info, err := os.Stat(root)
 	if err != nil {

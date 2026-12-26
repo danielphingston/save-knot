@@ -13,7 +13,7 @@ use crate::paint;
 use crate::platform::Platform;
 use crate::store::Key;
 use crate::systems::System;
-use crate::theme::{self, Tone, body, bold, mix, mono};
+use crate::theme::{self, Tone, body, bold, mix};
 use crate::tree::{Node, Place};
 
 /// How long the wave around a game with news lasts.
@@ -52,7 +52,7 @@ impl App {
         let path = self.camera.path().to_vec();
         let depth: f32 = self.camera.depth() * 2.4;
         let spin = self.systems.spin(&Node::Home) as f32;
-        paint::nebula(&painter, window, depth, spin * 0.002, self.accent.color());
+        paint::backdrop(&painter, window, depth, spin * 0.002, self.accent);
         paint::stars(&painter, window, depth, spin * 0.004);
         self.swell_bodies(dt);
 
@@ -76,7 +76,7 @@ impl App {
                 && current != Node::Place(Place::Library)
             {
                 let center = outer_view.child(core, 1.0);
-                paint::glow(&painter, center.center, center.zoom * 2.6, self.accent.color(), 0.1 * away);
+                paint::glow(&painter, center.center, center.zoom * 2.6, self.accent.deep().0, 0.3 * away);
             }
         }
 
@@ -89,7 +89,10 @@ impl App {
         }
 
         let crowd = 1.0 - smoothstep(0.42, 0.88, fraction);
+        self.zones(&painter, system, view, crowd);
         self.orbits(&painter, sky, system, view, 1.0, window);
+        self.marks(&painter, sky, system, spin, view, crowd);
+        self.trails(&painter, sky, system, spin, view, crowd, platform);
         let mut close = None;
         for (index, node) in system.nodes.iter().enumerate() {
             let seat = system.seat(index, spin, sky.now);
@@ -177,8 +180,142 @@ impl App {
                 continue;
             }
             let near = (shift.y / axes.y).atan2(shift.x / axes.x);
-            let color = mix(theme::LINE, theme::LINE_STRONG, 0.35).gamma_multiply(strength);
+            let color = theme::LINE_STRONG.gamma_multiply(strength * 0.55);
             paint::orbit(painter, view.center, axes, Some(near), window, Stroke::new(1.0, color));
+        }
+    }
+
+    /// Where one age ends and the next begins.
+    fn border(system: &System, next: usize) -> Vec2 {
+        let (inside, outside) = (&system.rings[next - 1], &system.rings[next]);
+        let room = (outside.path.axes - inside.path.axes).min_elem() - inside.radius - outside.radius;
+        // Names hang below the bodies, so there is less room outside them.
+        let share = (inside.radius + room * 0.6) / (outside.path.axes - inside.path.axes).min_elem().max(1.0);
+        inside.path.axes + (outside.path.axes - inside.path.axes) * share.clamp(0.3, 0.8)
+    }
+
+    /// Lighter glass under every age, so the center reads as now.
+    fn zones(&self, painter: &Painter, system: &System, view: View, opacity: f32) {
+        if opacity <= 0.01 || view.zoom > 12.0 {
+            return;
+        }
+        for mark in system.marks.iter().skip(1) {
+            let axes = Self::border(system, mark.0) * view.zoom;
+            let color = mix(self.accent.color(), Color32::WHITE, 0.5).gamma_multiply(0.045 * opacity);
+            paint::zone(painter, view.center, axes, color);
+            let edge = Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.07 * opacity));
+            painter.add(egui::Shape::closed_line(paint::ellipse(view.center, axes), edge));
+        }
+    }
+
+    /// Names the ages on both sides of every border. Words step aside when a
+    /// game comes by.
+    fn marks(&self, painter: &Painter, sky: &Sky, system: &System, spin: f64, view: View, opacity: f32) {
+        if system.marks.len() < 2 || opacity <= 0.01 {
+            return;
+        }
+        // Where everything is, and half the width of its name.
+        let bodies: Vec<(Pos2, f32, f32)> = (0..system.lit)
+            .filter(|index| system.ring(*index).is_none_or(|ring| ring.radius * view.zoom > 5.0))
+            .map(|index| {
+                let seat = system.seat(index, spin, sky.now);
+                let room = system.ring(index).map_or(0.0, |ring| ring.spacing() * view.zoom);
+                let name = if room < 90.0 { 0.0 } else { (room / 2.0).min(48.0) };
+                (view.center + seat.offset * view.zoom, seat.radius * view.zoom, name)
+            })
+            .collect();
+        let clearance = |at: Pos2, half: Vec2| {
+            let distance = |(center, radius, name): &(Pos2, f32, f32)| {
+                let away = *center - at;
+                let icon = (away.x.abs() - half.x - radius).max(away.y.abs() - half.y - radius);
+                if *name == 0.0 {
+                    return icon;
+                }
+                // Names hang below the bodies.
+                let below = (away.y + radius + 15.0).abs() - 8.0;
+                icon.min((away.x.abs() - half.x - name).max(below - half.y))
+            };
+            bodies.iter().map(distance).fold(f32::MAX, f32::min)
+        };
+        // Where every age begins and ends, from the center outward.
+        let mut edges = vec![system.seat(0, spin, sky.now).radius * view.zoom];
+        edges.extend(system.marks.iter().skip(1).map(|mark| Self::border(system, mark.0).x * view.zoom));
+        edges.extend(system.rings.last().map(|ring| (ring.path.axes.x + ring.radius) * view.zoom));
+        for (number, pair) in system.marks.windows(2).enumerate() {
+            let border = edges[number + 1];
+            // The one inside is only needed once, next to the center.
+            for (text, inward) in [(pair[0].1, 1.0), (pair[1].1, -1.0)].into_iter().skip(number.min(1)) {
+                let color = mix(theme::TEXT_SOFT, self.accent.color(), 0.4);
+                let galley = paint::fitted(painter, text, body(12.0), color, 200.0);
+                let half = galley.size() / 2.0;
+                let own = if inward > 0.0 { border - edges[number] } else { edges[number + 2] - border };
+                if own < galley.size().x + 12.0 {
+                    continue;
+                }
+                let mut left = 1.0;
+                // On the left, or on the right while something is in the way.
+                for side in [-1.0, 1.0] {
+                    let at = view.center + vec2(side * (border - inward * (half.x + 6.0)), 0.0);
+                    if !painter.clip_rect().contains(at) {
+                        continue;
+                    }
+                    let shown = left * smoothstep(-1.0, 6.0, clearance(at, half));
+                    left -= shown;
+                    if shown > 0.01 {
+                        let text = egui::epaint::TextShape::new(at - half, galley.clone(), theme::TEXT);
+                        painter.add(text.with_opacity_factor(shown * opacity));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Light behind games that were active in the last day, and behind any
+    /// that are on their way in.
+    #[expect(clippy::too_many_arguments, reason = "everything one system depends on")]
+    fn trails(
+        &self,
+        painter: &Painter,
+        sky: &Sky,
+        system: &System,
+        spin: f64,
+        view: View,
+        opacity: f32,
+        platform: &dyn Platform,
+    ) {
+        if opacity <= 0.01 || system.marks.is_empty() {
+            return;
+        }
+        let place = |index: usize, spin: f64, now: f64| {
+            let seat = system.seat(index, spin, now);
+            view.center + seat.offset * view.zoom
+        };
+        let rising = system.rising(sky.now);
+        for node in rising {
+            let Some(index) = system.position(node) else { continue };
+            let Node::Game(id) = node else { continue };
+            let points: Vec<Pos2> = (0..22).map(|step| place(index, spin, sky.now - f64::from(step) * 0.035)).collect();
+            let width = system.seat(index, spin, sky.now).radius * view.zoom * 1.7;
+            paint::trail(painter, &points, width, self.store.light(id).gamma_multiply(opacity * 0.8));
+        }
+        let now = platform.clock().now_ms();
+        for (index, node) in system.nodes.iter().enumerate().take(80) {
+            let Node::Game(id) = node else { continue };
+            let Some(age) = self.store.game(id).and_then(crate::model::Game::active_at).map(|at| now - at) else {
+                break;
+            };
+            let fresh = 1.0 - (age as f32 / crate::format::DAY as f32).clamp(0.0, 1.0);
+            let Some(ring) = system.ring(index).filter(|_| fresh > 0.0) else { break };
+            if rising.contains(node) {
+                continue;
+            }
+            // As long as its orbit has room, and longer the more recent it is.
+            let reach = (ring.spacing() * 0.62).min(ring.radius * 4.2) * (0.45 + 0.55 * fresh);
+            let seconds = f64::from(reach / ring.path.length / ring.pace);
+            let points: Vec<Pos2> =
+                (0..12).map(|step| place(index, spin - seconds * f64::from(step) / 11.0, sky.now)).collect();
+            let light = self.store.light(id).gamma_multiply(opacity * (0.35 + 0.45 * fresh));
+            paint::trail(painter, &points, ring.radius * view.zoom * 1.5, light);
         }
     }
 
@@ -251,7 +388,7 @@ impl App {
             return;
         }
         let near = toward.y.atan2(toward.x);
-        let color = mix(theme::LINE, self.accent.color(), 0.35).gamma_multiply(opacity * 0.9);
+        let color = mix(theme::LINE_STRONG, self.accent.color(), 0.3).gamma_multiply(opacity * 0.8);
         paint::orbit(painter, view.center, Vec2::splat(radius), Some(near), sky.stage, Stroke::new(1.5, color));
     }
 
@@ -269,26 +406,42 @@ impl App {
         sky: &Sky,
         opacity: f32,
     ) {
-        let accent = self.accent.color();
         let tone = card.tone.color(self.accent);
-        let quiet = card.tone == Tone::Quiet;
+        let quiet = matches!(card.tone, Tone::Quiet | Tone::Good);
         let mut painter = painter.clone();
         painter.multiply_opacity(opacity);
         let painter = &painter;
+        let light = match face {
+            Face::Game { id, .. } => self.store.light(id),
+            Face::Mark => self.accent.color(),
+            _ => tone,
+        };
         if radius < 2.6 {
-            painter.circle_filled(center, radius.max(0.7), if quiet { theme::TEXT_FAINT } else { tone });
+            painter.circle_filled(center, radius.max(0.7), light);
             return;
         }
-        if radius > 26.0 {
-            let halo = if matches!(face, Face::Mark) { accent } else { tone };
-            let strength = if matches!(face, Face::Mark) { 0.2 } else { 0.05 + 0.05 * open };
-            paint::glow(painter, center, radius * lerp(1.9, 1.45, open), halo, strength);
+        if radius > 9.0 {
+            paint::shadow(painter, center + vec2(0.0, radius * 0.1), radius, 0.42 * (1.0 - open));
         }
-        let (mut top, mut bottom) = (theme::RAISED, theme::SURFACE);
-        if let Face::Game { id, .. } = face {
-            let (light, dark) = theme::game_colors(id);
-            top = mix(light, mix(theme::SURFACE, light, 0.3), open);
-            bottom = mix(dark, theme::SURFACE, open);
+        if radius > 26.0 && matches!(face, Face::Mark | Face::Game { .. }) {
+            let strength = if matches!(face, Face::Mark) { 0.34 } else { 0.07 + 0.17 * open };
+            paint::glow(painter, center, radius * lerp(2.0, 1.6, open), light, strength);
+        }
+        // Bodies without a picture are glass.
+        let (first, second) = self.accent.deep();
+        let mut top = mix(mix(theme::RAISED, first, 0.16), mix(theme::SURFACE, first, 0.2), open);
+        let mut bottom = mix(theme::SURFACE, mix(theme::BACKGROUND, second, 0.09), open);
+        match face {
+            Face::Game { id, .. } => {
+                let (first, second) = theme::game_colors(id);
+                top = mix(first, mix(theme::SURFACE, light, 0.34), open);
+                bottom = mix(second, mix(theme::SURFACE, light, 0.05), open);
+            }
+            Face::Mark => {
+                top = mix(first, mix(theme::SURFACE, first, 0.34), open);
+                bottom = mix(second, mix(theme::SURFACE, second, 0.08), open);
+            }
+            _ => {}
         }
         paint::disc(painter, center, radius, top, bottom);
         if let Face::Game { id, picture: true, .. } = face
@@ -302,37 +455,35 @@ impl App {
             if let Some(texture) = texture {
                 // Behind a page only the upper edge keeps its picture.
                 paint::round_picture(painter, center, radius - 0.5, texture, |height| {
-                    let paged = lerp(0.6, 0.1, smoothstep(-1.0, -0.15, height));
+                    let paged = lerp(0.62, 0.08, smoothstep(-1.0, -0.2, height));
                     lerp(1.0, paged, open)
                 });
             }
         }
-        let width = (radius * 0.045).clamp(1.0, 2.4);
-        let track = mix(theme::LINE_STRONG, tone, if quiet { 0.0 } else { 0.3 });
-        match node {
-            Node::Game(id) => {
-                painter.circle_stroke(center, radius + width, Stroke::new(width, track.gamma_multiply(0.8)));
-                let share = describe::uploaded(&self.store, id);
-                let color = if quiet { theme::TEXT_FAINT } else { tone };
-                if share >= 1.0 {
-                    painter.circle_stroke(center, radius + width, Stroke::new(width, color.gamma_multiply(0.85)));
-                } else if share > 0.0 {
-                    let line = arc(center, Vec2::splat(radius + width), -PI / 2.0, -PI / 2.0 + TAU * share);
-                    painter.line(line, Stroke::new(width, color));
-                }
+        // A thin edge that catches the light. Color on it always means something.
+        let width = (radius * 0.04).clamp(1.0, 2.0);
+        let edge = Color32::WHITE.gamma_multiply(lerp(0.2, 0.12, open));
+        painter.circle_stroke(center, radius - width / 2.0, Stroke::new(width, edge));
+        if let Node::Game(id) = node {
+            let share = describe::uploaded(&self.store, id);
+            let ring = radius + 3.0 + width;
+            if card.tone == Tone::Warn {
+                painter.circle_stroke(center, ring, Stroke::new(width, tone.gamma_multiply(0.9)));
+            } else if card.tone == Tone::Accent && radius > 7.0 {
+                painter.circle_stroke(center, ring, Stroke::new(width, theme::LINE_STRONG.gamma_multiply(0.8)));
+                let line = arc(center, Vec2::splat(ring), -PI / 2.0, -PI / 2.0 + TAU * share.max(0.04));
+                painter.line(line, Stroke::new(width + 0.5, tone));
             }
-            Node::Place(Place::Library) => self.core_edge(painter, center, radius, sky),
-            _ => {
-                let color = if quiet { track } else { mix(theme::LINE_STRONG, tone, 0.65) };
-                painter.circle_stroke(center, radius, Stroke::new(width.min(1.6), color));
-            }
+        } else if matches!(node, Node::Place(Place::Library)) {
+            self.core_edge(painter, center, radius, sky);
+        } else if !quiet {
+            painter.circle_stroke(center, radius, Stroke::new(width.min(1.6), tone.gamma_multiply(0.55)));
         }
     }
 
     /// The center breathes, and shows how far a sync has come.
     fn core_edge(&self, painter: &Painter, center: Pos2, radius: f32, sky: &Sky) {
         let accent = self.accent.color();
-        painter.circle_stroke(center, radius, Stroke::new(1.5, mix(theme::LINE_STRONG, accent, 0.7)));
         if !self.store.syncing() {
             return;
         }
@@ -354,7 +505,7 @@ impl App {
         if radius < 2.6 && body.swell <= 0.0 {
             // Dust: thousands of these must stay cheap.
             let color = match body.node {
-                Node::Game(id) => theme::game_colors(id).0,
+                Node::Game(id) => self.store.light(id),
                 _ => theme::TEXT_FAINT,
             };
             painter.circle_filled(body.center, radius.max(0.8), color.gamma_multiply(opacity));
@@ -372,7 +523,7 @@ impl App {
             painter.circle_stroke(body.center, radius + 6.0 - 2.0 * body.swell, ring);
         }
         let named =
-            smoothstep(10.0, 14.0, radius) * smoothstep(38.0, 52.0, body.room.x) * smoothstep(21.6, 23.4, body.room.y);
+            smoothstep(10.0, 14.0, radius) * smoothstep(84.0, 96.0, body.room.x) * smoothstep(16.0, 18.5, body.room.y);
         let opacity = (opacity * (1.0 - smoothstep(0.0, 0.35, body.open))) * named.max(body.swell);
         // The center has its name inside.
         if opacity > 0.01 && *body.node != Node::Place(Place::Library) {
@@ -393,26 +544,26 @@ impl App {
         opacity: f32,
     ) {
         let tone = card.tone.color(self.accent);
-        let strong = mix(theme::TEXT, tone, 0.25).gamma_multiply(opacity);
+        let strong = mix(theme::TEXT, tone, 0.2).gamma_multiply(opacity);
         let write = |at: Pos2, text: &str, font, color| {
             painter.text(at, Align2::CENTER_CENTER, text, font, color);
         };
         match face {
             Face::Mark => {
-                let accent = self.accent.color().gamma_multiply(opacity);
+                let white = Color32::WHITE.gamma_multiply(opacity);
                 let lines = radius > 40.0;
                 let rise = if lines { radius * 0.3 } else { 0.0 };
-                paint::mark(painter, center - vec2(0.0, rise), radius * 0.34, accent);
+                paint::mark(painter, center - vec2(0.0, rise), radius * 0.34, white);
                 if lines {
                     let size = (radius * 0.23).clamp(12.0, 20.0);
                     let games = crate::format::count(self.store.games.len() as u64, "game");
-                    write(center + vec2(0.0, radius * 0.22), &games, bold(size), theme::TEXT.gamma_multiply(opacity));
-                    let (tone, cloud) = describe::cloud_state(&self.store);
-                    let color = mix(tone.color(self.accent), theme::TEXT_SOFT, 0.4).gamma_multiply(opacity);
+                    write(center + vec2(0.0, radius * 0.22), &games, bold(size), white);
+                    let (_, cloud) = describe::cloud_state(&self.store);
+                    let color = Color32::WHITE.gamma_multiply(opacity * 0.86);
                     write(
                         center + vec2(0.0, radius * 0.22 + size * 1.15),
                         &cloud,
-                        body((size * 0.62).max(10.5)),
+                        body((size * 0.66).max(11.0)),
                         color,
                     );
                 }
@@ -435,12 +586,12 @@ impl App {
                     painter.circle_filled(center, radius * 0.3, tone.gamma_multiply(opacity));
                 } else if small.is_empty() || radius < 15.0 {
                     let size = radius * if large.chars().count() > 2 { 0.66 } else { 0.95 };
-                    write(center, large, mono(size.min(22.0)), strong);
+                    write(center, large, bold(size.min(22.0) * 0.92), strong);
                 } else {
                     let size = (radius * 0.78).min(30.0);
                     write(center - vec2(0.0, radius * 0.16), large, bold(size), strong);
                     let soft = mix(theme::TEXT_FAINT, tone, 0.4).gamma_multiply(opacity);
-                    write(center + vec2(0.0, radius * 0.48), small, mono((radius * 0.36).clamp(7.0, 13.0)), soft);
+                    write(center + vec2(0.0, radius * 0.48), small, body((radius * 0.36).clamp(7.0, 13.0)), soft);
                 }
             }
         }
@@ -450,27 +601,30 @@ impl App {
     fn label(&self, painter: &Painter, label: &Label, stage: Rect) {
         let Label { card, .. } = label;
         let name = if card.brief.is_empty() { &card.title } else { &card.brief };
-        let mut lines = vec![(name.clone(), body(12.5), theme::TEXT)];
+        let mut lines = vec![(name.clone(), body(13.0), theme::TEXT)];
         if label.swell > 0.0 && !card.brief.is_empty() {
             lines[0].0.clone_from(&card.title);
         }
-        let tone = mix(card.tone.color(self.accent), theme::TEXT_SOFT, 0.35);
+        let tone = match card.tone {
+            Tone::Quiet | Tone::Good => theme::TEXT_FAINT,
+            tone => mix(tone.color(self.accent), theme::TEXT_SOFT, 0.25),
+        };
         if !card.status.is_empty() {
-            lines.push((card.status.clone(), body(11.5), tone));
+            lines.push((card.status.clone(), body(12.0), tone));
         }
         for (what, value) in &card.facts {
-            lines.push((format!("{what}  {value}"), mono(10.5), theme::TEXT_FAINT));
+            lines.push((format!("{what}  {value}"), body(12.0), theme::TEXT_FAINT));
         }
         if !card.note.is_empty() {
-            lines.push((card.note.clone(), body(11.5), theme::TEXT_SOFT));
+            lines.push((card.note.clone(), body(12.0), theme::TEXT_SOFT));
         }
-        const LINE: f32 = 15.0;
+        const LINE: f32 = 16.0;
         let hovered = label.swell > 0.0;
-        let fits = (label.room.y - 11.0) / LINE;
+        let fits = (label.room.y - 6.0) / LINE;
         let width = if hovered { 230.0 } else { (label.room.x - 10.0).clamp(20.0, 250.0) };
         let mut top = label.center.y + label.radius + 7.0;
         let shown = |index: usize| {
-            let roomy = if index == 0 { 1.0 } else { smoothstep(0.9, 1.7, fits - index as f32) };
+            let roomy = if index == 0 { 1.0 } else { smoothstep(0.7, 1.0, fits - index as f32) };
             label.opacity * roomy.max(label.swell)
         };
         let galleys: Vec<_> = lines
@@ -495,10 +649,10 @@ impl App {
             label.center.x
         };
         if hovered {
-            let plate = Rect::from_center_size(pos2(center, top + height / 2.0), vec2(half * 2.0, height + 8.0));
-            let fill = theme::BACKGROUND.gamma_multiply(0.97 * label.swell);
-            let edge = Stroke::new(1.0, theme::LINE_STRONG.gamma_multiply(label.swell));
-            painter.rect(plate, 7.0, fill, edge, StrokeKind::Outside);
+            let plate = Rect::from_center_size(pos2(center, top + height / 2.0), vec2(half * 2.0 + 8.0, height + 12.0));
+            let fill = theme::SURFACE.gamma_multiply(0.97 * label.swell);
+            let edge = Stroke::new(1.0, theme::LINE_STRONG.gamma_multiply(label.swell * 0.8));
+            painter.rect(plate, 12.0, fill, edge, StrokeKind::Outside);
         }
         for (index, (galley, opacity)) in galleys.into_iter().enumerate() {
             let at = pos2(center - galley.size().x / 2.0, top + index as f32 * LINE);

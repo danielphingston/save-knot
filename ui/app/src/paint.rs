@@ -9,7 +9,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Tex
 
 use crate::describe::{Button, Weight};
 use crate::icon::arc;
-use crate::theme::{self, Accent, Tone, body, mix, mono};
+use crate::theme::{self, Accent, Tone, body, mix};
 
 /// Draws one line of text, shortened with "…" when it does not fit.
 pub fn line(painter: &Painter, at: Pos2, anchor: Align2, width: f32, text: &str, font: FontId, color: Color32) -> Rect {
@@ -133,6 +133,13 @@ fn fan(mesh: &mut Mesh, segments: u32) {
     }
 }
 
+/// A whole ellipse. Its last point is not its first, which would leave a mark.
+pub fn ellipse(center: Pos2, axes: Vec2) -> Vec<Pos2> {
+    let mut points = arc(center, axes, 0.0, TAU);
+    points.pop();
+    points
+}
+
 /// An orbit. Close up, only the part near `near` (an angle) is drawn.
 pub fn orbit(painter: &Painter, center: Pos2, axes: Vec2, near: Option<f32>, stage: Rect, stroke: Stroke) {
     if stroke.color.a() == 0 || axes.min_elem() < 2.0 {
@@ -142,7 +149,7 @@ pub fn orbit(painter: &Painter, center: Pos2, axes: Vec2, near: Option<f32>, sta
     let half = near.map_or(PI, |_| (reach * 1.3 / axes.min_elem()).min(PI));
     if half >= PI {
         if axes.max_elem() < reach * 12.0 {
-            painter.add(egui::Shape::closed_line(arc(center, axes, 0.0, TAU), stroke));
+            painter.add(egui::Shape::closed_line(ellipse(center, axes), stroke));
         }
         return;
     }
@@ -155,22 +162,79 @@ pub fn orbit(painter: &Painter, center: Pos2, axes: Vec2, near: Option<f32>, sta
     painter.line(points.collect(), stroke);
 }
 
-/// Two faint clouds of color, far behind everything.
-pub fn nebula(painter: &Painter, stage: Rect, depth: f32, turn: f32, accent: Color32) {
-    let reach = stage.size().length() * 0.5;
+/// The space behind everything: dark glass with soft light from the accent.
+pub fn backdrop(painter: &Painter, window: Rect, depth: f32, turn: f32, accent: Accent) {
+    let mut mesh = Mesh::default();
+    let (top, bottom) = (mix(theme::BACKGROUND, accent.deep().0, 0.05), theme::BACKGROUND);
+    for (at, color) in [
+        (window.left_top(), top),
+        (window.right_top(), mix(top, bottom, 0.4)),
+        (window.right_bottom(), mix(bottom, accent.deep().1, 0.05)),
+        (window.left_bottom(), bottom),
+    ] {
+        mesh.colored_vertex(at, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+    let reach = window.size().length() * 0.5;
     for (color, angle, share, strength) in
-        [(accent, 0.7, 0.55, 0.055), (Color32::from_rgb(120, 86, 255), 3.6, 0.6, 0.085)]
+        [(accent.deep().0, 3.75, 0.92, 0.17), (accent.second(), 0.62, 1.0, 0.06), (accent.color(), 5.5, 1.0, 0.035)]
     {
         let (sin, cos) = (angle + turn * 2.0 + depth * 0.05).sin_cos();
-        let at = stage.center() + vec2(cos * stage.width(), sin * stage.height()) * 0.42 * share;
-        glow(painter, at, reach * 1.1, color, strength);
+        let at = window.center() + vec2(cos * window.width(), sin * window.height()) * 0.5 * share;
+        glow(painter, at, reach * 1.05, color, strength);
     }
+}
+
+/// A soft shadow around a disc.
+pub fn shadow(painter: &Painter, center: Pos2, radius: f32, strength: f32) {
+    const SEGMENTS: u32 = 40;
+    let dark = |amount: f32| Color32::from_black_alpha((amount * 255.0) as u8);
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, dark(strength));
+    for (out, amount) in [(0.92, strength), (1.42, 0.0)] {
+        for segment in 0..SEGMENTS {
+            let (sin, cos) = (segment as f32 / SEGMENTS as f32 * TAU).sin_cos();
+            mesh.colored_vertex(center + vec2(cos, sin) * radius * out, dark(amount));
+        }
+    }
+    fan(&mut mesh, SEGMENTS);
+    painter.add(mesh);
+}
+
+/// A filled ellipse.
+pub fn zone(painter: &Painter, center: Pos2, axes: Vec2, color: Color32) {
+    painter.add(egui::Shape::convex_polygon(ellipse(center, axes), color, Stroke::NONE));
+}
+
+/// A line that fades to nothing at its end and gets thinner on the way.
+pub fn trail(painter: &Painter, points: &[Pos2], width: f32, color: Color32) {
+    let steps = points.len().saturating_sub(1);
+    if steps == 0 {
+        return;
+    }
+    let mut mesh = Mesh::default();
+    for (index, at) in points.iter().enumerate() {
+        let left = 1.0 - index as f32 / steps as f32;
+        let along = points[(index + 1).min(steps)] - points[index.saturating_sub(1)];
+        let side = along.normalized().rot90() * width * 0.5 * (0.15 + 0.85 * left);
+        let solid = color.gamma_multiply(left * left);
+        mesh.colored_vertex(*at - side, solid);
+        mesh.colored_vertex(*at + side, solid);
+        if index < steps {
+            let next = index as u32 * 2;
+            mesh.add_triangle(next, next + 1, next + 2);
+            mesh.add_triangle(next + 1, next + 3, next + 2);
+        }
+    }
+    painter.add(mesh);
 }
 
 /// Stars that stream outward as the zoom deepens, so depth stays visible even
 /// over empty space.
 pub fn stars(painter: &Painter, stage: Rect, depth: f32, turn: f32) {
-    const COUNT: u32 = 210;
+    const COUNT: u32 = 120;
     let reach = stage.size().length() * 0.56;
     for star in 0..COUNT {
         let noise = |salt: u32| {
@@ -188,9 +252,9 @@ pub fn stars(painter: &Painter, stage: Rect, depth: f32, turn: f32) {
         if !stage.contains(at) {
             continue;
         }
-        let light = (phase * PI).sin().max(0.0) * (0.24 + 0.7 * noise(5).powi(3));
+        let light = (phase * PI).sin().max(0.0) * (0.16 + 0.6 * noise(5).powi(3));
         let size = 0.7 + 1.1 * noise(4).powi(3);
-        let color = mix(theme::TEXT_SOFT, Color32::from_rgb(120, 170, 255), noise(6)).gamma_multiply(light);
+        let color = mix(theme::TEXT, theme::TEXT_FAINT, noise(6)).gamma_multiply(light);
         painter.rect_filled(Rect::from_center_size(at, Vec2::splat(size * 1.6)), size, color);
     }
 }
@@ -257,15 +321,18 @@ pub fn mark(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
     painter.circle_stroke(center, radius * 0.42, stroke);
 }
 
+/// Buttons and chips are round at the ends.
+pub const PILL: f32 = 15.0;
+
 fn face(button: &Button, accent: Accent) -> egui::Button<'static> {
     let (fill, text, stroke) = match button.weight {
-        Weight::Primary => (accent.color(), theme::BACKGROUND, Stroke::NONE),
-        Weight::Plain => (theme::RAISED, theme::TEXT, Stroke::new(1.0, theme::LINE_STRONG)),
-        Weight::Danger => (theme::SURFACE, theme::BAD, Stroke::new(1.0, mix(theme::LINE, theme::BAD, 0.45))),
+        Weight::Primary => (accent.deep().0, Color32::WHITE, Stroke::NONE),
+        Weight::Plain => (theme::RAISED, theme::TEXT, Stroke::new(1.0, theme::LINE_STRONG.gamma_multiply(0.7))),
+        Weight::Danger => (Color32::TRANSPARENT, theme::BAD, Stroke::new(1.0, mix(theme::LINE, theme::BAD, 0.45))),
     };
     let font = if button.weight == Weight::Primary { theme::bold(13.5) } else { body(13.5) };
     let text = egui::RichText::new(button.label.clone()).font(font).color(text);
-    egui::Button::new(text).fill(fill).stroke(stroke)
+    egui::Button::new(text).fill(fill).stroke(stroke).corner_radius(PILL)
 }
 
 /// A button that is only a picture of itself, on a page still opening.
@@ -279,7 +346,12 @@ pub fn button(ui: &mut egui::Ui, button: &Button, accent: Accent) -> bool {
         return false;
     }
     if response.has_focus() || (response.hovered() && button.enabled) {
-        ui.painter().rect_stroke(response.rect.expand(2.0), 5.0, Stroke::new(1.0, accent.color()), StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            response.rect.expand(2.0),
+            PILL + 2.0,
+            Stroke::new(1.0, accent.color()),
+            StrokeKind::Outside,
+        );
     }
     let clicked = response.clicked();
     if !button.hint.is_empty() {
@@ -299,15 +371,15 @@ pub fn status(ui: &mut egui::Ui, tone: Tone, text: &str, accent: Accent) {
 /// A label with its value on the same line.
 pub fn fact(ui: &mut egui::Ui, label: &str, value: &str) {
     let width = ui.available_width();
-    let height = 19.0;
+    let height = 20.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
     let used =
-        line(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, width * 0.62, label, body(12.5), theme::TEXT_FAINT);
+        line(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, width * 0.62, label, body(13.0), theme::TEXT_FAINT);
     let left = width - used.width() - 12.0;
-    let galley = fitted(ui.painter(), value, mono(12.0), theme::TEXT_SOFT, left);
+    let galley = fitted(ui.painter(), value, body(13.0), theme::TEXT, left);
     let cut = galley.elided;
     let at = rect.right_center() - vec2(galley.size().x, galley.size().y / 2.0);
-    ui.painter().galley(at, galley, theme::TEXT_SOFT);
+    ui.painter().galley(at, galley, theme::TEXT);
     ui.painter().hline(rect.x_range(), rect.bottom() + 3.0, Stroke::new(1.0, theme::LINE.gamma_multiply(0.7)));
     if cut {
         response.on_hover_text(value);

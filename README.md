@@ -54,7 +54,7 @@ make build-windows
 
 The executable is written to `dist/saveknot-windows-amd64.exe`.
 
-The interface lives in [`ui/`](ui/README.md) as Rust, compiled to WebAssembly and drawn with WebGL. Games and settings orbit the library in the middle. Scrolling zooms continuously from all of them to one game, a backup, a folder, and a single file, and each shows more as it grows. Outer orbits shrink as the library grows, so every game stays on screen. It needs a browser with WebGL. `make ui-check` runs its formatting, lint, and tests.
+The interface lives in [`ui/`](ui/README.md) as Rust, compiled to WebAssembly and drawn with WebGL. Games and settings orbit the library in the middle. Scrolling zooms continuously from all of them to one game, a backup, a folder, and a single file, and each shows more as it grows. Games played this week circle right around the middle, those of this month after them, and older ones further out. Outer orbits shrink as the library grows, so every game stays on screen. It needs a browser with WebGL. `make ui-check` runs its formatting, lint, and tests.
 
 Zooming never contacts R2. The interface asks the local daemon for details only once the view comes to rest, for what is on screen, and keeps them until a live event says they changed. It holds one event connection, closed while the tab is hidden.
 
@@ -177,6 +177,7 @@ Dependencies are intentionally narrow and each owns a boundary the standard libr
 ## Scope and tradeoffs
 
 - The embedded UI is a canvas, so orbits can turn and a single zoom can run through every level. The cost is that screen readers cannot read the canvas itself: navigation works from the keyboard and each step is announced, but reading a page's details still needs sight.
+- "Recently played" is the later of two times: when a game's save files last changed, and when Steam last ran it. Steam writes that time to the `appmanifest` files SaveKnot already reads to find games. Epic, GOG, and other games only have the first. The Steam time is read at start, during a scan, and once a minute while the UI is open. It stays on this device.
 - Store covers are downloaded once by the daemon, from Steam's image servers only, and kept on disk. The browser makes no requests to other hosts.
 - After R2 rejects a request or cannot be reached, automatic uploads wait 5 minutes and then up to 2 hours between tries. Local backups continue, and **Sync now** tries at once.
 - Deleting a backup never deletes its content from R2, because another device may still refer to it. Storage in the bucket therefore only grows.

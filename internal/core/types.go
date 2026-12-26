@@ -28,6 +28,7 @@ type Game struct {
 	LastSeen         *time.Time `json:"lastSeen,omitempty"`
 	LastChange       *time.Time `json:"lastChange,omitempty"`
 	LastBackup       *time.Time `json:"lastBackup,omitempty"`
+	LastPlayed       *time.Time `json:"lastPlayed,omitempty"`
 	SnapshotCount    int        `json:"snapshotCount"`
 	StoredSize       int64      `json:"storedSize"`
 	PendingCount     int        `json:"pendingSnapshotCount"`

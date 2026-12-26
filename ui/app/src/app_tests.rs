@@ -411,9 +411,8 @@ fn clicks_fly_to_a_game_and_escape_goes_back() {
 #[test]
 fn arrow_keys_and_enter_work_without_a_mouse() {
     let mut screen = Screen::desktop("#/games");
-    for _ in 0..3 {
-        screen.press(Key::ArrowRight);
-    }
+    // Games are closest to the center.
+    screen.press(Key::ArrowRight);
     screen.rest();
     screen.press(Key::Enter);
     screen.rest();

@@ -161,6 +161,7 @@ impl App {
         );
         self.camera.instant = platform.reduced_motion();
         self.systems.instant = self.camera.instant;
+        self.systems.clock = platform.clock().now_ms();
         if let Some(address) = platform.navigated() {
             let path = parse_route(&address);
             if route(self.camera.destination()) != route(&path) {

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::format::time_of;
+use crate::format::DAY;
 use crate::model::{BackupDetail, FileState, Game};
 use crate::tree::Node;
 
@@ -60,18 +60,46 @@ pub enum Sort {
 impl Sort {
     pub const ALL: [Self; 4] = [Self::Recent, Self::Name, Self::Size, Self::Backups];
 
-    pub fn label(self) -> &'static str {
+    pub fn closest(self) -> &'static str {
         match self {
-            Self::Recent => "Recent",
-            Self::Name => "Name",
-            Self::Size => "Size",
-            Self::Backups => "Backups",
+            Self::Recent => "Closest: recently played",
+            Self::Name => "Closest: first by name",
+            Self::Size => "Closest: largest",
+            Self::Backups => "Closest: most backups",
         }
     }
 
     pub fn next(self) -> Self {
         let index = Self::ALL.iter().position(|sort| *sort == self).unwrap_or(0);
         Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+}
+
+/// How long ago a game was active. Each age has its own orbits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Age {
+    Week,
+    Month,
+    Older,
+}
+
+impl Age {
+    pub const ALL: [Self; 3] = [Self::Week, Self::Month, Self::Older];
+
+    pub fn of(game: &Game, now: i64) -> Self {
+        match game.active_at().map(|at| now - at) {
+            Some(age) if age < 7 * DAY => Self::Week,
+            Some(age) if age < 30 * DAY => Self::Month,
+            _ => Self::Older,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Week => "This week",
+            Self::Month => "This month",
+            Self::Older => "Earlier",
+        }
     }
 }
 
@@ -126,7 +154,7 @@ pub fn sorted_games(games: &[Game], sort: Sort) -> Vec<&Game> {
     match sort {
         Sort::Name => {}
         Sort::Recent => {
-            sorted.sort_by_key(|game| std::cmp::Reverse(time_of(game.last_backup.as_deref())));
+            sorted.sort_by_key(|game| std::cmp::Reverse(game.active_at()));
         }
         Sort::Size => sorted.sort_by_key(|game| std::cmp::Reverse(game.stored_size)),
         Sort::Backups => sorted.sort_by_key(|game| std::cmp::Reverse(game.snapshot_count)),
@@ -326,6 +354,20 @@ mod tests {
         ];
         let ids: Vec<_> = sorted_games(&games, Sort::Recent).iter().map(|game| game.id.clone()).collect();
         assert_eq!(ids, ["new", "old", "never"]);
+    }
+
+    #[test]
+    fn a_game_counts_as_active_from_its_latest_sign_of_life() {
+        let time = |day: u32| Some(format!("2026-12-{day:02}T00:00:00Z"));
+        // Backed up today, but last played long ago.
+        let archived = Game { last_backup: time(26), last_change: time(1), ..game("a", "A") };
+        let saved = Game { last_change: time(24), last_played: time(3), ..game("b", "B") };
+        let played = Game { last_change: time(2), last_played: time(25), ..game("c", "C") };
+        let games = [archived, saved, played, game("d", "D")];
+        let ids: Vec<_> = sorted_games(&games, Sort::Recent).iter().map(|game| game.id.clone()).collect();
+        assert_eq!(ids, ["c", "b", "a", "d"]);
+        let now = crate::format::parse_time("2026-12-26T00:00:00Z").unwrap();
+        assert_eq!(games.map(|game| Age::of(&game, now)), [Age::Month, Age::Week, Age::Week, Age::Older]);
     }
 
     fn detail(files: &[(&str, &str)]) -> BackupDetail {
